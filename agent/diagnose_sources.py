@@ -14,6 +14,7 @@ SOURCES = [
  ("ECB", "https://www.ecb.europa.eu/rss/press.html", "rss"),
  ("Eurostat", "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/prc_hicp_manr?lang=EN&geo=EA20&coicop=CP00&lastTimePeriod=1", "json"),
  ("SEC", "https://data.sec.gov/submissions/CIK0000320193.json", "json"),
+ ("SEC RSS", "https://www.sec.gov/news/pressreleases.rss", "rss"),
  ("FRED", "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DFII10", "csv"),
  ("CFTC", "https://publicreporting.cftc.gov/resource/6dca-aqww.json?$limit=1&$order=report_date_as_yyyy_mm_dd%20DESC", "json"),
  ("OKX", "https://www.okx.com/api/v5/public/open-interest?instId=BTC-USDT-SWAP", "json"),
@@ -63,6 +64,7 @@ def probe(source):
     except Exception as exc:
         if isinstance(exc, urllib.error.HTTPError):
             result["http"] = exc.code
+            result["retry_after"] = exc.headers.get("Retry-After")
         result["error"] = str(exc)[:300]
     result["elapsed_ms"] = round((time.monotonic()-start)*1000)
     return result
