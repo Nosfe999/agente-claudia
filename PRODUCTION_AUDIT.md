@@ -29,3 +29,9 @@ El diagnóstico de fuentes genera `source-audit.json` en el directorio de trabaj
 Para evaluar el motor macro con un archivo real, ejecutar `python -m agent.news_backtest releases.jsonl --cutoff AAAA-MM-DD`. Cada línea requiere `release_ts`, `forecast_ts`, `actual_available_ts`, `decision_ts`, `event` según `agent/macro_impact.py` y `prices` por activo con `entry`, `exit`, `entry_ts` y `exit_ts`. Usar UTC Unix en segundos, el primer dato oficial disponible y consenso archivado antes de la publicación. Congelar reglas y corte antes de examinar la muestra. El horizonte fijo de una hora y la ventana de entrada de hasta 15 minutos son decisiones de evaluación. El resultado compara dirección con bases siempre alcista y siempre bajista. Es descriptivo y omite costes de ejecución.
 
 El ensayo aislado usa `DATA_DIR` temporal y se ejecuta con el tema ntfy y las claves de modelos ausentes. Los servicios nuevos son endpoints públicos sin credenciales. La configuración de proveedores anterior depende de cuotas y planes de las cuentas; el ensayo aislado usa reglas locales.
+
+## Evidencia del ciclo de prueba
+
+- 119 pruebas Python y la prueba JavaScript pasaron en la ejecución local. [Suite en GitHub Actions](https://github.com/Nosfe999/agente-claudia/actions/runs/46644357198) en verde.
+- El ciclo aislado terminó con precios para 5 activos, 34 de 40 feeds de noticias disponibles, 460 titulares en el arranque, 20 referencias FDIC, 10 OFAC y cero avisos enviados.
+- El [diagnóstico documental en GitHub Actions](https://github.com/Nosfe999/agente-claudia/actions/runs/46644357414) recuperó Nvidia, Apple y Fed. SEC devolvió HTTP 403 en dos intentos. La comprobación estricta sigue fallando explícitamente en ese entorno. El 4 de 4 de la tabla corresponde a la ejecución local.
