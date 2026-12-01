@@ -163,6 +163,8 @@ def news_job(ctx):
     from agent.breaking_sources import MARKET_ENDPOINTS
     candidates = [i for i in items if i.get("breaking", {}).get("candidate")][:25]
     ctx.market["breaking_review"] = {"ts": int(ctx.now), "items": candidates}
+    from agent.primary_evidence import review_candidates
+    ctx.market["breaking_review"]["primary_documents"] = review_candidates(candidates)
     if any("BTC" in i["breaking"]["assets"] for i in candidates):
         try:
             ctx.market["breaking_review"]["btc_flow"] = okx_flow(sources.get(MARKET_ENDPOINTS["OKX BTC trades"], tries=1).json(), time.time())
