@@ -252,6 +252,9 @@ def _deriv(ctx):
 
 
 def positioning_job(ctx):
+    from agent.official_documents import FDIC_URL, OFAC_URL, fdic_records, ofac_records
+    pos_job(ctx, "fdic_documents", 86400, 3600, lambda: {"records": fdic_records(sources.get(FDIC_URL, tries=1).json())})
+    pos_job(ctx, "ofac_documents", 1800, 3600, lambda: {"records": ofac_records(sources.get(OFAC_URL, tries=1).text)})
     pos_job(ctx, "macro", 1800, 600, _macro)
     pos_job(ctx, "cot", 12 * 3600, 3600, positioning.fetch_cot)
     pos_job(ctx, "deriv", 1800, 600, lambda: _deriv(ctx))
