@@ -92,7 +92,7 @@ def fetch_news():
     seen = {}
     for _, items in results:
         for it in items:
-            evidence = {k: it.get(k) for k in ("title","source","link","ts","dated")}
+            evidence = {k: it.get(k) for k in ("title","source","link","ts","dated","summary")}
             if it["id"] not in seen:
                 it["reports"] = [evidence]
                 it["hints"] = [it["hint"]]
