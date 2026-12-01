@@ -88,14 +88,19 @@ def fetch_news():
     from agent.breaking_news import detect
     from agent.news_verifier import verify
     from agent.news_corroboration import corroborate
+    from agent.event_magnitude import assess
     seen = {}
     for _, items in results:
         for it in items:
+            evidence = {k: it.get(k) for k in ("title","source","link","ts","dated")}
             if it["id"] not in seen:
+                it["reports"] = [evidence]
                 it["hints"] = [it["hint"]]
                 seen[it["id"]] = it
             else:
                 old = seen[it["id"]]
+                if evidence not in old["reports"]:
+                    old["reports"].append(evidence)
                 if it["hint"] not in old["hints"]:
                     old["hints"].append(it["hint"])
                 if it["dated"] and not old["dated"]:
@@ -107,6 +112,7 @@ def fetch_news():
         it["triage"] = classify(it)
         it["breaking"] = detect(it)
         it["verification"] = verify(it["breaking"])
+        it["magnitude"] = assess(it["breaking"])
     corroborate(out)
     out.sort(key=lambda it: (it["triage"]["candidate"], it["triage"]["fresh"],
                              it["triage"]["importance"], it["ts"]), reverse=True)
