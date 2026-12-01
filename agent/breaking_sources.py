@@ -3,7 +3,7 @@ FEEDS = {
     "SEC press": "https://www.sec.gov/news/pressreleases.rss",
     "US Defense": "https://www.defense.gov/DesktopModules/ArticleCS/RSS.ashx?ContentType=1&Site=945",
     "US Treasury": "https://home.treasury.gov/news/press-releases/rss",
-    "Nvidia newsroom": "https://nvidianews.nvidia.com/rss",
+    "Nvidia newsroom": "https://nvidianews.nvidia.com/cats/press_release.xml",
     "Apple newsroom": "https://www.apple.com/newsroom/rss-feed.rss",
     "FDIC": "https://www.fdic.gov/news/press-releases/rss.xml",
 }
@@ -22,3 +22,6 @@ MARKET_ENDPOINTS = {
     "OKX BTC trades": "https://www.okx.com/api/v5/market/trades?instId=BTC-USDT",
     "Kraken BTC trades": "https://api.kraken.com/0/public/Trades?pair=XBTUSD",
 }
+
+# Diagnostic only; date precision and update delay must be checked before ingestion.
+ALTERNATIVES = {"FDIC failures API": "https://api.fdic.gov/banks/failures?limit=1", "OFAC RSS candidate": "https://ofac.treasury.gov/recent-actions/rss"}
