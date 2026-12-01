@@ -274,7 +274,11 @@ def build_snapshot(asset, intra, daily, source="", now=None):
 
 def snapshot(asset):
     intra, daily, src = candles(asset)
-    return build_snapshot(asset, intra, daily, src)
+    from agent.news_market import reaction
+    snap = build_snapshot(asset, intra, daily, src)
+    if snap:
+        snap["news_market"] = reaction(intra, time.time())
+    return snap
 
 
 # ---------------- calendario económico ----------------
