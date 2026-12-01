@@ -47,6 +47,8 @@ def review_candidates(items,limit=2):
             url=report.get("link","")
             if not allowed(url) or url in seen:continue
             seen.add(url)
-            out.append({"item_id":item.get("id"),**retrieve(url)})
+            from agent.evidence_match import compare
+            doc=retrieve(url)
+            out.append({"item_id":item.get("id"),**doc,"comparison":compare(item,doc)})
             if len(out)>=limit:return out
     return out
