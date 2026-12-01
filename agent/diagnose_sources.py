@@ -25,9 +25,11 @@ SOURCES = [
  ("Forex Factory", "https://nfs.faireconomy.media/ff_calendar_thisweek.json", "json"),
 ]
 
-from agent.breaking_sources import FEEDS, MARKET_ENDPOINTS
+from agent.breaking_sources import FEEDS, MARKET_ENDPOINTS, ALTERNATIVES
 SOURCES += [(n,u,"rss") for n,u in FEEDS.items() if n != "SEC press"]
 SOURCES += [(n,u,"json") for n,u in MARKET_ENDPOINTS.items()]
+
+SOURCES += [(n,u,"json" if n=="FDIC failures API" else "rss") for n,u in ALTERNATIVES.items()]
 
 def probe(source):
     name, url, fmt = source
@@ -51,6 +53,8 @@ def probe(source):
             data = json.loads(body)
             if not data or (isinstance(data, dict) and (data.get("error") or str(data.get("code", "0")) != "0" or data.get("status") == "error" or data.get("status") == 400)):
                 raise ValueError("empty or error payload")
+            if name == "FDIC failures API" and (not isinstance(data, dict) or not data.get("data")):
+                raise ValueError("missing FDIC records")
             if name == "BLS" and data.get("status") != "REQUEST_SUCCEEDED":
                 raise ValueError("BLS request failed")
             if name == "OKX" and not data.get("data"):
