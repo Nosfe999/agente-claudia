@@ -33,10 +33,11 @@ def corroborate(items):
     candidates = [x for x in items if x.get("breaking",{}).get("candidate")]
     for a in candidates:
         related = [b for b in candidates if b is not a and matches(a,b)]
-        domains = sorted({publisher(b) for b in [a]+related} - {""})
+        reports = [r for b in [a]+related for r in b.get("reports", [b])]
+        domains = sorted({publisher(b) for b in reports} - {""})
         a["corroboration"] = {"related_ids": [b.get("id") for b in related],
                               "publisher_domains": domains,
                               "independence_verified": False,
-                              "status": "matching_reports" if related else "single_report",
+                              "status": "matching_reports" if related or len(domains)>1 else "single_report",
                               "alert_allowed": False}
     return items
