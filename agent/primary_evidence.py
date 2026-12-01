@@ -25,7 +25,7 @@ def retrieve(url,session=None):
     if not allowed(url):return {"status":"unsupported_url","alert_allowed":False}
     client=session or requests
     try:
-        with client.get(url,timeout=(3,5),stream=True,allow_redirects=False,headers={"User-Agent":"Claudia evidence review/1.0"}) as r:
+        with client.get(url,timeout=(10,12),stream=True,allow_redirects=False,headers={"User-Agent":"Claudia evidence review/1.0"}) as r:
             if r.status_code!=200 or "text/html" not in r.headers.get("Content-Type","").lower():
                 return {"status":"unsupported_response","http":r.status_code,"content_type":r.headers.get("Content-Type",""),"alert_allowed":False}
             body=bytearray()
@@ -36,8 +36,8 @@ def retrieve(url,session=None):
         text=" ".join(" ".join(p.parts).split())
         if len(text)<100:return {"status":"insufficient_content","alert_allowed":False}
         return {"status":"retrieved_for_review","url":url,"sha256":hashlib.sha256(body).hexdigest(),"excerpt":text[:12000],"event_verified":False,"alert_allowed":False}
-    except (requests.RequestException,ValueError):
-        return {"status":"retrieval_failed","alert_allowed":False}
+    except (requests.RequestException, ValueError) as exc:
+        return {"status":"retrieval_failed","error_type":type(exc).__name__,"alert_allowed":False}
 
 def review_candidates(items,limit=2):
     seen=set();out=[]

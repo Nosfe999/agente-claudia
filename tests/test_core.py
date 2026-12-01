@@ -195,7 +195,7 @@ def test_cycle_end_to_end_with_fakes(monkeypatch):
 
     # 2º ciclo con noticia nueva y sin clave de IA -> respaldo por reglas
     st["seen"] = {"otra": now}
-    st["last"].pop("noticias", None)
+    st["last"].pop("noticias_fetch", None)
     json.dump(st, open(os.path.join(config.DATA_DIR, "state.json"), "w"))
     runmod.main()
     alerts = json.load(open(os.path.join(config.DATA_DIR, "alerts.json")))
@@ -754,3 +754,26 @@ def test_fallback_digest_shows_only_notable_context(monkeypatch):
 def test_briefing_context_text_has_no_plan_dependency(monkeypatch):
     ctx, _ = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 10, 1, 10))
     assert "XAUUSD" in runmod.context_text(ctx)              # regresión: context_text no usa 'plans'
+
+
+def test_ungated_news_stays_in_digest_without_push_or_confluence(monkeypatch):
+    ctx, pushed = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 10, 1, 10))
+    monkeypatch.setattr(config, "NEWS_PUSH", 1)
+    for digest_only in (1, 0):
+        monkeypatch.setattr(config, "DIGEST_ONLY", digest_only)
+        ctx.emit("XAUUSD", "noticia", "bajista", 5, "Unconfirmed headline",
+                 ts=ctx.now - 60, push_eligible=False)
+    assert pushed == []
+    assert len(runmod.digest_news(ctx)) == 2
+    assert runmod.confluence_of(ctx, "XAUUSD")[2] == 0
+
+
+def test_news_polling_uses_last_fetch_not_last_skipped_job(monkeypatch):
+    ctx, _ = _digest_ctx(monkeypatch, 10000)
+    calls = []
+    monkeypatch.setattr(config, "NEWS_EVERY_MIN", 9)
+    monkeypatch.setattr(sources, "fetch_news", lambda: (calls.append(ctx.now) or [], 1, 1))
+    for ts in (10000, 10300, 10600):
+        ctx.now = ts
+        runmod.job(ctx, "noticias", lambda: runmod.news_job(ctx))
+    assert calls == [10000, 10600]

@@ -81,12 +81,12 @@ class Ctx:
         return any(a != "BTC" or not config.WEEKEND_BTC_PUSH for a in asset.split(","))
 
     def emit(self, asset, kind, direction, severity, title, body="", link="", source="", by="reglas",
-             ts=None, dated=True, fresh=True):
+             ts=None, dated=True, fresh=True, push_eligible=True):
         pushed = False
         # push inmediato solo si el hecho es reciente (<= NEWS_PUSH_MAX_AGE_MIN, fecha real del feed y la IA no lo ve como viejo)
         recent = (kind != "noticia" or (dated and fresh and ts is not None
                   and 0 <= self.now - ts <= config.NEWS_PUSH_MAX_AGE_MIN * 60))
-        news_push = (kind == "noticia" and recent and config.NEWS_PUSH and severity >= config.NEWS_PUSH_MIN_SEV
+        news_push = (kind == "noticia" and push_eligible and recent and config.NEWS_PUSH and severity >= config.NEWS_PUSH_MIN_SEV
                      and not (by == "reglas-ia" and self.fallback_pushes >= config.MAX_FALLBACK_PUSH))
         if config.DIGEST_ONLY and news_push:  # excepción: noticia de alto impacto => push inmediato, a cualquier hora (incluso con el mercado cerrado)
             pushed = notify.push(f"{EMOJI.get(direction, '⚪')} {asset} {direction} · {severity}/5"[:120], body or title,
@@ -94,7 +94,7 @@ class Ctx:
             self.pushes += pushed
             if by == "reglas-ia":
                 self.fallback_pushes += 1
-        elif config.DIGEST_ONLY:
+        elif config.DIGEST_ONLY or (kind == "noticia" and not push_eligible):
             pass  # modo resumen: la alerta solo se guarda; el aviso va en el resumen de la killzone
         elif severity >= config.MIN_SEVERITY and self._muted(asset):
             self.muted += 1
@@ -111,7 +111,9 @@ class Ctx:
                     self.fallback_pushes += 1
         self.alerts.insert(0, {"ts": int(self.now), "asset": asset, "kind": kind, "direction": direction,
                                "severity": severity, "title": title, "body": body, "link": link,
-                               "source": source, "pushed": int(pushed), "by": by})
+                               "source": source, "pushed": int(pushed), "by": by,
+                               **({"published_ts": ts if dated else 0, "evidence_verified": push_eligible}
+                                  if kind == "noticia" and ts is not None else {})})
 
 
 def job(ctx, name, fn):
@@ -155,21 +157,47 @@ def price_job(ctx):
 
 
 def news_job(ctx):
-    if ctx.now - ctx.st["last"].get("noticias", 0) < config.NEWS_EVERY_MIN * 60:
+    if ctx.now - ctx.st["last"].get("noticias_fetch", 0) < config.NEWS_EVERY_MIN * 60:
         return
     items, ok, total = sources.fetch_news()
+    ctx.st["last"]["noticias_fetch"] = ctx.now
     ctx.market["news_sources"] = {"ok": ok, "total": total}
-    from agent.news_market import okx_flow
-    from agent.breaking_sources import MARKET_ENDPOINTS
-    candidates = [i for i in items if i.get("breaking", {}).get("candidate")][:25]
-    ctx.market["breaking_review"] = {"ts": int(ctx.now), "items": candidates}
+    from agent.news_market import btc_flow
     from agent.primary_evidence import review_candidates
-    ctx.market["breaking_review"]["primary_documents"] = review_candidates(candidates)
+
+    candidates = [i for i in items if i.get("breaking", {}).get("candidate")][:25]
+    review = {"ts": int(ctx.now), "items": candidates}
+    review["primary_documents"] = review_candidates(candidates)
     if any("BTC" in i["breaking"]["assets"] for i in candidates):
-        try:
-            ctx.market["breaking_review"]["btc_flow"] = okx_flow(sources.get(MARKET_ENDPOINTS["OKX BTC trades"], tries=1).json(), time.time())
-        except Exception as e:
-            ctx.market["breaking_review"]["btc_flow"] = {"status": "unavailable"}
+        review["btc_flow"] = btc_flow(sources.get, time.time)
+    categories = {category for item in candidates for category in item["breaking"]["categories"]}
+    from agent.official_documents import FDIC_URL, OFAC_URL
+
+    references = {}
+    for category, key, url, max_age in (
+        ("financial_crisis", "fdic_documents", FDIC_URL, 2 * 86400),
+        ("sanctions", "ofac_documents", OFAC_URL, 3600),
+    ):
+        if category not in categories:
+            continue
+        cached = ctx.market.get(key, {})
+        fresh = 0 <= ctx.now - cached.get("ts", 0) <= max_age
+        references[key] = {"status": "reference_only" if fresh else "unavailable", "source_url": url,
+                           "fetched_ts": cached.get("ts"), "records": cached.get("records", [])[:10] if fresh else []}
+    if references:
+        review["official_context"] = references
+    if "corporate" in categories:
+        from agent.index_weights import corporate_weights, fetch
+        today = datetime.fromtimestamp(ctx.now, ZoneInfo(config.MARKET_TZ)).date()
+        cached = ctx.market.get("corporate_weights", {})
+        if not 0 <= ctx.now - cached.get("ts", 0) < 3600:
+            cached = {"ts": int(ctx.now), "snapshots": fetch(sources.get, today)}
+            ctx.market["corporate_weights"] = cached
+        review["corporate_weights"] = [
+            {"item_id": item["id"], "observations": corporate_weights(item["title"], cached["snapshots"])}
+            for item in candidates if "corporate" in item["breaking"]["categories"]
+        ]
+    ctx.market["breaking_review"] = review
     cutoff = ctx.now - config.NEWS_MAX_AGE_H * 3600
     if not ctx.st["seen"]:  # primer arranque: no inundar con noticias viejas
         for i in items:
@@ -198,9 +226,10 @@ def news_job(ctx):
         # Experimental gate: unverified breaking candidates remain in review only.
         if it.get("breaking", {}).get("candidate") and not it.get("verification", {}).get("alert_allowed"):
             continue
-        body = f"{r['reason']}\nConfianza {int(r['confidence'] * 100)}% · {it['title']} ({it['source']})"
+        body = f"Hipótesis editorial: {r['reason']}\nConfianza {int(r['confidence'] * 100)}% · {it['title']} ({it['source']})"
         ctx.emit(",".join(r["assets"]), "noticia", r["direction"], sev, it["title"], body, it["link"],
-                 it["source"], by=by, ts=it["ts"], dated=it.get("dated", True), fresh=r.get("fresh", True))
+                 it["source"], by=by, ts=it["ts"], dated=it.get("dated", False), fresh=r.get("fresh", True),
+                 push_eligible=it.get("verification", {}).get("alert_allowed") is True)
 
 
 def calendar_job(ctx):
@@ -253,10 +282,13 @@ def _deriv(ctx):
     return d
 
 
-def positioning_job(ctx):
+def documentary_job(ctx):
     from agent.official_documents import FDIC_URL, OFAC_URL, fdic_records, ofac_records
     pos_job(ctx, "fdic_documents", 86400, 3600, lambda: {"records": fdic_records(sources.get(FDIC_URL, tries=1).json())})
     pos_job(ctx, "ofac_documents", 1800, 3600, lambda: {"records": ofac_records(sources.get(OFAC_URL, tries=1).text)})
+
+
+def positioning_job(ctx):
     pos_job(ctx, "macro", 1800, 600, _macro)
     pos_job(ctx, "cot", 12 * 3600, 3600, positioning.fetch_cot)
     pos_job(ctx, "deriv", 1800, 600, lambda: _deriv(ctx))
@@ -360,13 +392,26 @@ def _levels(s):
 def _news_window(ctx):
     """Noticias clasificadas de las últimas DIGEST_NEWS_H horas, las más fuertes primero."""
     cut = ctx.now - config.DIGEST_NEWS_H * 3600
-    news = [a for a in ctx.alerts if a["kind"] == "noticia" and a["ts"] >= cut]
+    news = [a for a in ctx.alerts if a["kind"] == "noticia" and cut <= a.get("published_ts", a["ts"]) <= ctx.now]
     news.sort(key=lambda a: (-a["severity"], -a["ts"]))
     return news
 
 
 def digest_news(ctx):
-    return _news_window(ctx)[:12]
+    news = _news_window(ctx)
+    review = ctx.market.get("breaking_review", {})
+    pending = []
+    for item in review.get("items", []):
+        age = ctx.now - item["ts"]
+        detection = item["breaking"]
+        if not (item.get("dated") and 0 <= age <= 7200):
+            continue
+        pending.append({
+            "asset": ",".join(detection["assets"]), "title": item["title"],
+            "direction": "neutral", "severity": None, "evidence_verified": False,
+            "body": f"En revisión · {item['source']}",
+        })
+    return pending[:3] + news[:12 - len(pending[:3])]
 
 
 def structure_job(ctx):
@@ -401,7 +446,8 @@ def confluence_of(ctx, asset):
     """(sesgo técnico, sesgo noticias, neto, etiqueta, sesgo final) cruzando estructura 4h y noticias."""
     st = ctx.market.get("structure", {}).get(asset)
     tech = st["bias"] if st else "neutral"
-    nb, net = structure.news_bias(_news_window(ctx), asset)
+    news = [item for item in _news_window(ctx) if item.get("evidence_verified", True)]
+    nb, net = structure.news_bias(news, asset)
     label, final = structure.confluence(tech, nb)
     return tech, nb, net, label, final
 
@@ -439,9 +485,6 @@ def digest_context(ctx, header, plans=None):
     if plans:
         L.append("PLAN 1:2 calculado (copia estas cifras exactas):")
         L += [f"- {a} {p['dir']}: {plan_line(p)}" for a, p in plans.items()]
-    if plans:
-        L.append("PLAN 1:2 calculado (copia estas cifras exactas):")
-        L += [f"- {a} {p['dir']}: {plan_line(p)}" for a, p in plans.items()]
     pos = positioning.lines(ctx.market, ctx.now)
     if pos:
         L.append("CONTEXTO DE POSICIONAMIENTO (solo informativo, no cambia el sesgo):")
@@ -458,7 +501,9 @@ def digest_context(ctx, header, plans=None):
     news = digest_news(ctx)
     L.append(f"Noticias clasificadas ({len(news)}):" if news else "Noticias clasificadas: ninguna relevante.")
     for a in news:
-        L.append(f"- {a['asset']} {a['direction']} {a['severity']}/5: {a['title'][:110]} | {a['body'].split(chr(10))[0][:120]}")
+        status = " · sin verificación" if a.get("evidence_verified") is False else ""
+        rating = f" {a['severity']}/5" if a["severity"] is not None else ""
+        L.append(f"- {a['asset']} {a['direction']}{rating}{status}: {a['title'][:110]} | {a['body'].split(chr(10))[0][:120]}")
     return "\n".join(L)
 
 
@@ -466,7 +511,11 @@ def fallback_digest(ctx):
     """Resumen sin IA: estructura 4h + noticias (o cambio de 4h si no hay estructura). Solo si ninguna IA responde."""
     L = ["NOTICIAS"]
     news = digest_news(ctx)[:4]
-    L += [f"• {EMOJI.get(a['direction'], '⚪')} {a['asset']}: {a['title'][:100]}" for a in news] or ["• Sin noticias relevantes"]
+    for item in news:
+        status = " [sin verificación]" if item.get("evidence_verified") is False else ""
+        L.append(f"• {item['asset']}{status}: {item['title'][:100]}")
+    if not news:
+        L.append("• Sin noticias relevantes")
     L.append("ANÁLISIS (sin IA)")
     plans = digest_plans(ctx)
     for a, s in ctx.market.get("snapshots", {}).items():
@@ -655,6 +704,7 @@ def main():
     ctx = Ctx()
     job(ctx, "precios", lambda: price_job(ctx))
     job(ctx, "calendario", lambda: calendar_job(ctx))
+    job(ctx, "documentos", lambda: documentary_job(ctx))
     job(ctx, "noticias", lambda: news_job(ctx))
     job(ctx, "sentimiento", lambda: fear_greed_job(ctx))
     job(ctx, "posicionamiento", lambda: positioning_job(ctx))

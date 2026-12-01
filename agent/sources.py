@@ -54,7 +54,8 @@ def parse_feed(content, hint, default_source="", limit=15):
         ts = pycal.timegm(pp) if pp else time.time()  # sin fecha: ts ficticio, "dated" False
         src = (e.get("source") or {}).get("title") or default_source or d.feed.get("title", "")
         out.append({"id": _news_id(title), "title": title, "link": e.get("link", ""),
-                    "source": src, "ts": ts, "dated": bool(pp), "summary": _clean(e.get("summary", ""))[:220], "hint": hint})
+                    "source": src, "ts": ts, "dated": bool(pp),
+                    "date_basis": "published" if e.get("published_parsed") else "updated" if pp else "unknown", "summary": _clean(e.get("summary", ""))[:220], "hint": hint})
     return out
 
 
@@ -92,7 +93,7 @@ def fetch_news():
     seen = {}
     for _, items in results:
         for it in items:
-            evidence = {k: it.get(k) for k in ("title","source","link","ts","dated","summary")}
+            evidence = {k: it.get(k) for k in ("title","source","link","ts","dated","date_basis","summary")}
             if it["id"] not in seen:
                 it["reports"] = [evidence]
                 it["hints"] = [it["hint"]]

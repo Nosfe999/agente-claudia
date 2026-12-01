@@ -12,7 +12,7 @@ def main():
             items=parse_feed(response.content,"MACRO",name)
             link=next((i["link"] for i in items if allowed(i.get("link",""))),None)
             doc=retrieve(link) if link else {"status":"no_allowed_link"}
-            results.append({"source":name,"url":link,"status":doc["status"],"sha256":doc.get("sha256"),"characters":len(doc.get("excerpt","")),"http":doc.get("http"),"content_type":doc.get("content_type")})
+            results.append({"source":name,"url":link,"status":doc["status"],"sha256":doc.get("sha256"),"characters":len(doc.get("excerpt","")),"http":doc.get("http"),"error_type":doc.get("error_type"),"content_type":doc.get("content_type")})
         except Exception as e:
             results.append({"source":name,"status":"failed","error":str(e)[:200]})
     print(json.dumps(results,indent=2))

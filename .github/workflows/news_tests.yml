@@ -16,3 +16,4 @@ jobs:
       - run: pip install -r requirements.txt pytest
       - run: python -m compileall -q agent
       - run: python -m pytest -q tests
+      - run: node --test tests/test_lib.js

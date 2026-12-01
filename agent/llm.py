@@ -70,6 +70,7 @@ Reglas:
 - Usa SOLO los datos dados (precio, cambios %, ATR, PDH/PDL, rango 24h, rangos de Asia/Londres/NY, FVG, ESTRUCTURA 4h, CONFLUENCIA, noticias, calendario). No inventes niveles, cifras ni noticias.
 - El sesgo de cada activo es el "sesgo final" de CONFLUENCIA. Si es conflicto, di en pocas palabras qué choca (noticia vs estructura) y que conviene esperar confirmación.
 - Nunca cambies ni inventes entrada, SL ni TP: solo los del PLAN 1:2 dado. Si hay cuña rota en reteste, menciona la línea como zona de reteste.
+- Marca cada noticia sin verificación como «sin verificación» y describe su efecto como hipótesis.
 - Datos escasos = neutral. Marca datos desactualizados.
 - Sin órdenes de compra/venta ni promesas."""
 
