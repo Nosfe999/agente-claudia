@@ -10,14 +10,17 @@ Agente que vigila **BTC, XAUUSD, EURUSD, NASDAQ y SP500** y te avisa en el celul
 | App instalable | GitHub Pages (PWA) |
 | Datos | Yahoo Finance, Kraken, Google News/RSS, Forex Factory, alternative.me, CFTC (COT), OKX/Deribit (funding, OI) |
 
-## Resumen por killzone (modo por defecto)
-Solo **3 notificaciones al día**, 1 h antes de cada killzone (hora Nueva York, con horario de verano):
+## Resúmenes de sesión (modo por defecto)
 
-| Aviso | Hora NY | Killzone |
-|---|---|---|
-| 🌏 Asia | 19:00 | 20:00–00:00 |
-| 🇬🇧 Londres | 01:00 | 02:00–05:00 |
-| 🇺🇸 Nueva York | 06:00 | 07:00–10:00 |
+Un resumen por sesión, de lunes a viernes en la fecha del mercado de referencia. Horarios objetivo:
+
+| Sesión | Aviso en hora del mercado | Seguimiento en hora del mercado | Aviso y seguimiento en Paraguay en diciembre |
+|---|---|---|---|
+| 🌏 Asia | 08:15 Tokio | 09:00–14:00 Tokio | 20:15 la víspera · 21:00–02:00 |
+| 🇬🇧 Londres | 07:15 Londres | 08:00–11:00 Londres | 04:15 · 05:00–08:00 |
+| 🇺🇸 Nueva York | 07:45 Nueva York | 07:00–11:00 Nueva York | 09:45 · 09:00–13:00 |
+
+El aviso de Nueva York se adelanta a las publicaciones macro de las 08:30 ET. El seguimiento incluye 90 minutos desde la apertura bursátil de las 09:30 ET. Las conversiones de Londres y Nueva York siguen el horario de verano de cada mercado. Si un ciclo se retrasa, puede enviar hasta antes de la hora de referencia (09:00 Tokio, 08:00 Londres y 08:30 Nueva York). Si la IA falla, se usa el resumen por reglas en ese mismo ciclo.
 
 Cada aviso trae noticias clave, sesgo por activo con nivel clave/objetivo/invalidación y la agenda macro. Los niveles salen de datos reales: PDH/PDL, rango 24h, rango de Asia/Londres/NY y FVG sin rellenar.
 

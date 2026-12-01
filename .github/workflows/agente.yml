@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [.github/workflows/agente.yml]
+    paths: [.github/workflows/agente.yml, agent/sessions.py]
 
 permissions:
   contents: write

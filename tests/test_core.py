@@ -337,10 +337,10 @@ def test_chart_levels_sessions_and_fvg():
 
 
 def test_digest_once_per_killzone(monkeypatch):
-    ctx, pushed = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 10, 1, 10))  # mar 01:10 NY -> Londres
+    ctx, pushed = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 10, 2, 15))  # mar 02:15 NY -> Londres
     monkeypatch.setattr(runmod.llm, "digest", lambda st, c: "NOTICIAS\n• x")
     runmod.digest_job(ctx)
-    assert len(pushed) == 1 and pushed[0][0].startswith("🇬🇧 Londres en 1h (04:00–07:00)")
+    assert len(pushed) == 1 and pushed[0][0].startswith("🇬🇧 Londres (05:00–08:00)")
     assert ctx.alerts[0]["kind"] == "briefing" and ctx.alerts[0]["pushed"] == 1
     ctx.now += 600
     runmod.digest_job(ctx)  # mismo slot: no repite
@@ -355,19 +355,19 @@ def test_digest_skips_closed_market_and_runs_sunday_open(monkeypatch):
     ctx, pushed = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 13, 19, 10))  # vie 19:10 NY: cerrado
     runmod.digest_job(ctx)
     assert pushed == []
-    ctx, pushed = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 15, 19, 10))  # dom 19:10 NY: ya abrió Asia
+    ctx, pushed = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 15, 18, 15))  # dom 18:15 NY: antes de Tokio
     runmod.digest_job(ctx)
-    assert len(pushed) == 1 and pushed[0][0].startswith("🌏 Asia en 1h (22:00–02:00)")
+    assert len(pushed) == 1 and pushed[0][0].startswith("🌏 Asia (21:00–02:00)")
 
 
 def test_digest_fallback_when_ia_down(monkeypatch):
-    ctx, pushed = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 11, 6, 10))
+    ctx, pushed = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 11, 7, 44))
     monkeypatch.setattr(runmod.llm, "digest", lambda st, c: (_ for _ in ()).throw(runmod.llm.LLMUnavailable("x")))
     runmod.digest_job(ctx)
-    assert pushed == []  # minuto 10: espera a que vuelva la IA
-    ctx.now = _ts_ny(2026, 11, 11, 6, 40)
+    assert pushed == []  # aún no empieza la ventana de envío
+    ctx.now = _ts_ny(2026, 11, 11, 7, 45)
     runmod.digest_job(ctx)
-    assert len(pushed) == 1 and "sin IA" in pushed[0][1] and pushed[0][0].startswith("🇺🇸 Nueva York en 1h")
+    assert len(pushed) == 1 and "sin IA" in pushed[0][1] and pushed[0][0].startswith("🇺🇸 Nueva York (09:00–13:00)")
 
 
 def test_digest_only_mutes_individual_alerts(monkeypatch):
@@ -552,12 +552,12 @@ def test_score_migrates_v1():
 
 
 def test_digest_plan_text_records_and_job_resolves(monkeypatch):
-    ctx, pushed = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 10, 1, 10))
+    ctx, pushed = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 10, 2, 15))
     seen = {}
     monkeypatch.setattr(runmod.llm, "digest", lambda st, c: seen.setdefault("ctx", c) and "NOTICIAS\n• x")
     runmod.digest_job(ctx)
     op = ctx.score["open"]
-    assert len(op) == 1 and op[0]["asset"] == "XAUUSD" and op[0]["slot"] == "Londres" and op[0]["hz"] == 4
+    assert len(op) == 1 and op[0]["asset"] == "XAUUSD" and op[0]["slot"] == "Londres" and op[0]["hz"] == 3.75
     rec = op[0]
     assert rec["dir"] in ("alcista", "bajista") and abs(rec["tp"] - rec["entry"]) == 2 * abs(rec["entry"] - rec["sl"])
     assert "PLAN 1:2 calculado" in seen["ctx"]
@@ -717,7 +717,7 @@ def test_positioning_job_isolated_and_cached(monkeypatch):
 
 def test_digest_includes_positioning_and_tags(monkeypatch):
     from agent import positioning as P
-    ctx, pushed = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 10, 1, 10))
+    ctx, pushed = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 10, 2, 15))
     ctx.market["macro"] = {"ts": int(ctx.now), "data": _macro(vix=25, dxy_d=0.5, y_d=7), "regime": "risk-off",
                            "hints": P.macro_hints(_macro(vix=25, dxy_d=0.5, y_d=7))}
     ctx.market["cot"] = {"ts": int(ctx.now), "assets": P.cot_metrics(_cot_rows())["assets"], "missing": []}
@@ -738,7 +738,7 @@ def test_digest_includes_positioning_and_tags(monkeypatch):
 
 def test_fallback_digest_shows_only_notable_context(monkeypatch):
     from agent import positioning as P
-    ctx, _ = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 10, 1, 10))
+    ctx, _ = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 10, 2, 15))
     ctx.market["deriv"] = {"ts": int(ctx.now), "funding_8h": 0.0001, "oi_usd": 9e9, "oi_chg_24h": None,
                            "read": "funding normal", "source": "okx"}
     ctx.market["macro"] = {"ts": int(ctx.now), "data": _macro(vix=18), "regime": "mixto", "hints": P.macro_hints(_macro())}
@@ -752,12 +752,12 @@ def test_fallback_digest_shows_only_notable_context(monkeypatch):
 
 
 def test_briefing_context_text_has_no_plan_dependency(monkeypatch):
-    ctx, _ = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 10, 1, 10))
+    ctx, _ = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 10, 2, 15))
     assert "XAUUSD" in runmod.context_text(ctx)              # regresión: context_text no usa 'plans'
 
 
 def test_ungated_news_stays_in_digest_without_push_or_confluence(monkeypatch):
-    ctx, pushed = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 10, 1, 10))
+    ctx, pushed = _digest_ctx(monkeypatch, _ts_ny(2026, 11, 10, 2, 15))
     monkeypatch.setattr(config, "NEWS_PUSH", 1)
     for digest_only in (1, 0):
         monkeypatch.setattr(config, "DIGEST_ONLY", digest_only)

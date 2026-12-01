@@ -49,20 +49,13 @@ CLOSE_WEEKDAY, CLOSE_HOUR = 4, 17               # viernes 17:00
 OPEN_WEEKDAY, OPEN_HOUR = 6, 18                 # domingo 18:00
 WEEKEND_BTC_PUSH = _i("WEEKEND_BTC_PUSH", 1)    # 0 = pausar también BTC el fin de semana
 MAX_FALLBACK_PUSH = 3                            # tope de push por ciclo sin IA
-# Modo resumen: 1 = sin push sueltos; solo 3 resúmenes al día, 1 h antes de cada killzone (hora Nueva York).
+# Modo resumen: 1 = sin push sueltos; solo 3 resúmenes al día, antes de las aperturas de referencia.
 # 0 = comportamiento anterior (push por noticia/señal/calendario + briefing de la mañana).
 DIGEST_ONLY = _i("DIGEST_ONLY", 1)
 # Excepción al modo resumen: noticia de alto impacto en cualquier activo => push inmediato (0 = apagado).
 NEWS_PUSH = _i("NEWS_PUSH", 1)
 NEWS_PUSH_MIN_SEV = _i("NEWS_PUSH_MIN_SEV", 4)  # severidad mínima (1-5) para ese push inmediato
 NEWS_PUSH_MAX_AGE_MIN = _i("NEWS_PUSH_MAX_AGE_MIN", 120)  # el push inmediato solo si el hecho ocurrió hace <= N min
-# hora NY del aviso -> (nombre, emoji, inicio killzone, fin killzone), horas NY
-DIGEST_SLOTS = {
-    19: ("Asia", "🌏", 20, 0),
-    1: ("Londres", "🇬🇧", 2, 5),
-    6: ("Nueva York", "🇺🇸", 7, 10),
-}
-DIGEST_FALLBACK_MIN = _i("DIGEST_FALLBACK_MIN", 30)  # si la IA no responde hasta este minuto de la hora, se envía resumen sin IA
 DIGEST_NEWS_H = _i("DIGEST_NEWS_H", 10)              # horas de noticias que entran al resumen
 LLM_BACKOFF_MIN = 30
 # Alarma del RSI(14) del DXY: push cuando entra en sobrecompra (>= HI) o sobreventa (<= LO). Se rearma al volver

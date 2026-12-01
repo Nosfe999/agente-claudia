@@ -149,7 +149,7 @@ const views={
   $('#m').innerHTML=`<div class="card row"><span>Tu zona</span><b>${esc(TZ)}</b></div>
    <div class="card row"><span>Forex</span><b class="${d.forexOpen?'up':'dn'}">${d.forexOpen?'Abierto':'Cerrado'}</b></div>
    <h3 class="mut" style="margin:10px 0 6px">Sesiones</h3>${d.sessions.map(row).join('')}
-   <h3 class="mut" style="margin:10px 0 6px">Killzones (ICT, hora NY)</h3>${d.killzones.map(row).join('')}`;
+   <h3 class="mut" style="margin:10px 0 6px">Ventanas de seguimiento</h3>${d.killzones.map(row).join('')}`;
  },
  async risk(){
   $('#m').innerHTML=`<div class="card"><div class="grid2">

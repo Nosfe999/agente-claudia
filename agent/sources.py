@@ -8,12 +8,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from urllib.parse import quote
-from zoneinfo import ZoneInfo
 
 import feedparser
 import requests
 
-from . import config
+from . import config, sessions
 
 log = logging.getLogger("sources")
 UA = {"User-Agent": "Mozilla/5.0 (compatible; agente-claudia/2.0)"}
@@ -177,27 +176,21 @@ def candles(asset):
     raise RuntimeError("; ".join(errs))
 
 
-SESSION_HOURS = {"asia": (20, 21, 22, 23), "lon": (2, 3, 4), "ny": (7, 8, 9)}  # killzones, hora NY
-
-
 def chart_levels(intra):
     """Niveles calculados de velas 15m: rango 24h, rango de la última killzone de cada sesión y
     el FVG (3 velas) sin rellenar más cercano al precio. Función pura."""
-    tz = ZoneInfo(config.MARKET_TZ)
     last24 = intra[-96:]
     out = {"h24": max(b["h"] for b in last24), "l24": min(b["l"] for b in last24)}
-    groups = {}
-    for b in intra:
-        t = datetime.fromtimestamp(b["t"], tz)
-        for name, hours in SESSION_HOURS.items():
-            if t.hour in hours:
-                g = groups.setdefault((name, t.date()), [])
-                g.append(b)
-    for name in SESSION_HOURS:
-        keys = [k for k in groups if k[0] == name]
-        if keys:
-            g = groups[max(keys, key=lambda k: k[1])]
-            out[f"{name}_h"], out[f"{name}_l"] = max(b["h"] for b in g), min(b["l"] for b in g)
+    for session in sessions.SESSIONS:
+        groups = {}
+        for bar in intra:
+            t = datetime.fromtimestamp(bar["t"], session.tz)
+            if t.weekday() < 5 and session.start <= t.time() < session.end:
+                groups.setdefault(t.date(), []).append(bar)
+        if groups:
+            latest = groups[max(groups)]
+            out[f"{session.key}_h"] = max(b["h"] for b in latest)
+            out[f"{session.key}_l"] = min(b["l"] for b in latest)
     price, best = intra[-1]["c"], None
     seg = intra[-96:]
     for i in range(2, len(seg)):

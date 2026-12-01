@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import config, llm, notify, positioning, scorecard, signals, sources, structure
+from . import config, llm, notify, positioning, scorecard, sessions, signals, sources, structure
 
 log = logging.getLogger("run")
 EMOJI = {"alcista": "🟢", "bajista": "🔴", "neutral": "⚪"}
@@ -462,13 +462,11 @@ def digest_bias(ctx, asset):
     return "solo precio", "alcista" if s["chg_4h"] > thr else "bajista" if s["chg_4h"] < -thr else "neutral"
 
 
-def kz_header(t, slot):
-    """Encabezado del aviso con la ventana de la killzone en hora local. t = ahora en hora NY."""
-    name, emoji, s, e = slot
+def kz_header(window):
+    """Encabezado con el rango de seguimiento en hora local."""
     loc = ZoneInfo(config.LOCAL_TZ)
-    start = t.replace(hour=s, minute=0, second=0, microsecond=0)
-    end = t.replace(hour=e, minute=0, second=0, microsecond=0) + (timedelta(days=1) if e <= s else timedelta())
-    return f"{emoji} {name} en 1h ({start.astimezone(loc):%H:%M}–{end.astimezone(loc):%H:%M})"
+    start, end = window.start.astimezone(loc), window.end.astimezone(loc)
+    return f"{window.session.emoji} {window.session.name} ({start:%H:%M}–{end:%H:%M})"
 
 
 def digest_context(ctx, header, plans=None):
@@ -617,10 +615,10 @@ def score_lines(ctx):
     return "\n".join(L)
 
 
-def score_record(ctx, slot, hour, plans):
+def score_record(ctx, window, plans):
     """Guarda los planes del resumen recién enviado para verificarlos al terminar la killzone."""
-    name, _, _, kz_end = slot
-    hz = scorecard.horizon_h(hour, kz_end)
+    name = window.session.name
+    hz = (window.end.timestamp() - int(ctx.now)) / 3600
     for a, p in plans.items():
         core = {k: p[k] for k in ("entry", "sl", "tp", "risk", "basis", "rr", "regime", "macro") if k in p}
         scorecard.add(ctx.score, ctx.now, a, p["dir"], p["label"], name, core, p["bar_ts"], hz)
@@ -645,35 +643,31 @@ def score_job(ctx):
 
 
 def digest_job(ctx):
-    """Resumen de noticias + análisis, 1 h antes de cada killzone (hora NY). Es el único push regular."""
-    if not config.DIGEST_ONLY:
+    """Emite un resumen por sesión entre la hora prevista y su apertura de referencia."""
+    if not config.DIGEST_ONLY or ctx.closed:
         return
-    t = datetime.fromtimestamp(ctx.now, ZoneInfo(config.MARKET_TZ))
-    slot, key = config.DIGEST_SLOTS.get(t.hour), t.strftime("%Y-%m-%d-%H")
-    if not slot or ctx.st.get("last_digest") == key or ctx.closed:
+    window = sessions.due_window(ctx.now)
+    if not window or ctx.st.get("last_digest") == window.key:
         return
-    header = kz_header(t, slot)
+    header = kz_header(window)
     structure_job(ctx)
     plans = digest_plans(ctx)
     try:
         text, by = ensure_plans(llm.digest(ctx.st, digest_context(ctx, header, plans)), plans), "ia"
-    except llm.LLMUnavailable as e:
-        if t.minute < config.DIGEST_FALLBACK_MIN:  # se reintenta en el próximo ciclo
-            log.warning("Resumen pendiente, ninguna IA disponible: %s", e)
-            return
+    except llm.LLMUnavailable:
         text, by = fallback_digest(ctx), "reglas"
     extra = score_lines(ctx)
     text = text + ("\n" + extra if extra else "")
     pushed = notify.push(header, text, priority=4, tags=["newspaper"])
     if not pushed and config.NTFY_TOPIC:
         raise RuntimeError("ntfy no aceptó el resumen")  # sin marcar: reintenta en el próximo ciclo
-    ctx.st["last_digest"] = key
+    ctx.st["last_digest"] = window.key
     ctx.pushes += pushed
     ctx.alerts.insert(0, {"ts": int(ctx.now), "asset": "MACRO", "kind": "briefing", "direction": "neutral",
                           "severity": 1, "title": header, "body": text, "link": "",
                           "source": "IA" if by == "ia" else "reglas", "pushed": int(pushed), "by": by})
     try:
-        score_record(ctx, slot, t.hour, plans)
+        score_record(ctx, window, plans)
     except Exception:  # el registro de aciertos nunca debe afectar al resumen ya enviado
         log.exception("registro de aciertos")
 

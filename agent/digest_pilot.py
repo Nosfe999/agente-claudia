@@ -1,14 +1,13 @@
 """Replay all three session digests in an isolated Android delivery test."""
 import argparse
 from copy import deepcopy
-from datetime import datetime
+from datetime import date
 import json
 import re
 import tempfile
 from unittest.mock import patch
-from zoneinfo import ZoneInfo
 
-from . import config, llm, run
+from . import config, llm, run, sessions
 
 
 def main():
@@ -32,7 +31,6 @@ def main():
         attempts.append({"title": title, "accepted": accepted})
         return accepted
 
-    tz = ZoneInfo(config.MARKET_TZ)
     with (
         tempfile.TemporaryDirectory() as directory,
         patch.object(config, "DATA_DIR", directory),
@@ -42,9 +40,8 @@ def main():
         patch.object(llm, "digest", side_effect=llm.LLMUnavailable("ensayo sin IA")),
     ):
         ctx = run.Ctx()
-        for hour in (19, 1, 6):
-            # A Monday evening and the following Tuesday, away from weekly close.
-            ctx.now = datetime(2026, 11, 9 if hour == 19 else 10, hour, 59, tzinfo=tz).timestamp()
+        for session in sessions.SESSIONS:
+            ctx.now = session.on(date(2026, 11, 10)).notice_ts
             ctx.closed = run.market_window(ctx.now)[0]
             ctx.market = {"snapshots": deepcopy(market.get("snapshots", {}))}
             for snapshot in ctx.market["snapshots"].values():

@@ -2,7 +2,7 @@
 que el agente en vivo (`scorecard.plan` / `scorecard.evaluate`).
 
 Qué mide: solo la parte técnica (`structure.analyze`). Las noticias no se pueden reconstruir hacia atrás.
-Cada día se simulan los 3 avisos (19:00, 01:00, 06:00 NY); entrada = cierre de la última vela 15m previa.
+Se simulan los avisos según las zonas horarias de cada sesión; entrada = cierre de la última vela 15m previa.
 Comparación: siempre largo, siempre corto y dirección aleatoria sobre los mismos avisos. Si la señal no supera
 claramente a esas líneas base ni al punto de equilibrio (33.3 %), no hay evidencia de ventaja.
 Límites: Yahoo da ~60 días de velas 15m; las muestras de un mismo día/tendencia están correlacionadas, así que
@@ -14,12 +14,9 @@ import argparse
 import json
 import os
 import random
-from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
-from . import config, scorecard, sources, structure
+from . import config, scorecard, sessions, sources, structure
 
-NY = ZoneInfo(config.MARKET_TZ)
 MAX_ENTRY_AGE_S = 5400   # la última vela 15m debe ser reciente (cierre de mercado -> se omite)
 H1_WINDOW = 480          # velas 1h usadas para la estructura (≈ 20 días -> 120 velas 4h)
 
@@ -31,17 +28,8 @@ def _atr15(bars):
 
 
 def _slots(first_ts, last_ts, days):
-    """[(ts, hora_aviso, fin_killzone)] de los avisos simulados dentro de [first_ts, last_ts]."""
-    end = datetime.fromtimestamp(last_ts, NY).date()
-    start = max(datetime.fromtimestamp(first_ts, NY).date(), end - timedelta(days=days))
-    out, d = [], start
-    while d <= end:
-        for hour, (_, _, _, kz_end) in config.DIGEST_SLOTS.items():
-            ts = datetime(d.year, d.month, d.day, hour, tzinfo=NY).timestamp()
-            if first_ts <= ts <= last_ts:
-                out.append((ts, hour, kz_end))
-        d += timedelta(days=1)
-    return out
+    """Pares de aviso y fin de sesión en Unix UTC, en orden cronológico."""
+    return sorted((w.notice_ts, w.end.timestamp()) for w in sessions.scheduled_windows(first_ts, last_ts, days))
 
 
 def _levels(st, intra):
@@ -58,7 +46,7 @@ def collect(intra, hourly, days=58):
     """Un registro por aviso simulado: {'ts', 'long', 'short', 'st'} (resultado largo/corto con el plan 1:2
     y la lectura técnica `st` de ese momento). Base de `simulate` y de las variantes."""
     out = []
-    for ts, hour, kz_end in _slots(intra[0]["t"], intra[-1]["t"], days):
+    for ts, end in _slots(intra[0]["t"], intra[-1]["t"], days):
         past = [b for b in intra if b["t"] < ts]
         if len(past) < 200 or ts - past[-1]["t"] > MAX_ENTRY_AGE_S:
             continue
@@ -66,7 +54,7 @@ def collect(intra, hourly, days=58):
         h1 = [b for b in hourly if b["t"] < ts][-H1_WINDOW:]
         st = structure.analyze(structure.resample(h1), entry) if len(h1) >= 160 else None
         lv = _levels(st, past[-500:])
-        hz = scorecard.horizon_h(hour, kz_end)
+        hz = (end - ts) / 3600
 
         def run(direction):
             pl = scorecard.plan(direction, entry, atr, lv)

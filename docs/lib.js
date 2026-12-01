@@ -34,9 +34,9 @@
     { name: 'Nueva York', tz: 'America/New_York', s: hm(8), e: hm(17), days: MF },
   ];
   const KILLZONES = [
-    { name: 'Asia', tz: 'America/New_York', s: hm(20), e: hm(0), days: ALL },
-    { name: 'Londres', tz: 'America/New_York', s: hm(2), e: hm(5), days: ALL },
-    { name: 'NY AM', tz: 'America/New_York', s: hm(7), e: hm(10), days: ALL },
+    { name: 'Asia', tz: 'Asia/Tokyo', s: hm(9), e: hm(14), days: MF },
+    { name: 'Londres', tz: 'Europe/London', s: hm(8), e: hm(11), days: MF },
+    { name: 'NY AM', tz: 'America/New_York', s: hm(7), e: hm(11), days: MF },
     { name: 'London Close', tz: 'America/New_York', s: hm(10), e: hm(12), days: ALL },
   ];
 
