@@ -27,7 +27,7 @@ def retrieve(url,session=None):
     try:
         with client.get(url,timeout=(3,5),stream=True,allow_redirects=False,headers={"User-Agent":"Claudia evidence review/1.0"}) as r:
             if r.status_code!=200 or "text/html" not in r.headers.get("Content-Type","").lower():
-                return {"status":"unsupported_response","alert_allowed":False}
+                return {"status":"unsupported_response","http":r.status_code,"content_type":r.headers.get("Content-Type",""),"alert_allowed":False}
             body=bytearray()
             for chunk in r.iter_content(16384):
                 body.extend(chunk)
