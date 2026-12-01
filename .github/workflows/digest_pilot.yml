@@ -1,0 +1,27 @@
+name: Replay Android session digests
+on:
+  push:
+    branches: [audit/news-sources]
+    paths:
+      - agent/digest_pilot.py
+      - .github/workflows/digest_pilot.yml
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m agent.digest_pilot
+      - name: Send three simulated digests to a temporary topic
+        run: |
+          export NTFY_TOPIC="claudia-piloto-$(python -c 'import secrets; print(secrets.token_hex(12))')"
+          printf 'Temporary test topic: %s\n' "$NTFY_TOPIC" >> "$GITHUB_STEP_SUMMARY"
+          python -m agent.digest_pilot --send
