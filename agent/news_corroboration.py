@@ -2,6 +2,7 @@
 import re
 from urllib.parse import urlsplit
 from agent.breaking_news import detect
+from agent.news_provenance import provenance
 
 STOP = set("the a an of to in on for and as is was are by from at with after says said breaking news".split())
 def tokens(title):
@@ -35,6 +36,7 @@ def corroborate(items):
         related = [b for b in candidates if b is not a and matches(a,b)]
         reports = [r for b in [a]+related for r in b.get("reports", [b])]
         domains = sorted({publisher(b) for b in reports} - {""})
+        a["provenance"] = provenance(reports)
         a["corroboration"] = {"related_ids": [b.get("id") for b in related],
                               "publisher_domains": domains,
                               "independence_verified": False,
