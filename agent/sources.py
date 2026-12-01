@@ -65,7 +65,8 @@ def _google_url(q):
 def _fetch_feed(args):
     url, hint, src = args
     try:
-        return True, parse_feed(get(url, tries=1).content, hint, src)
+        items = parse_feed(get(url, tries=1).content, hint, src)
+        return bool(items), items
     except Exception as e:
         log.warning("feed falló %s: %s", url[:70], e)
         return False, []
@@ -80,12 +81,26 @@ def fetch_news():
     ok = sum(1 for k, _ in results if k)
     if ok == 0:
         raise RuntimeError("todas las fuentes de noticias fallaron")
-    seen, out = set(), []
+    from agent.news_filter import classify
+    seen = {}
     for _, items in results:
         for it in items:
             if it["id"] not in seen:
-                seen.add(it["id"])
-                out.append(it)
+                it["hints"] = [it["hint"]]
+                seen[it["id"]] = it
+            else:
+                old = seen[it["id"]]
+                if it["hint"] not in old["hints"]:
+                    old["hints"].append(it["hint"])
+                if it["dated"] and not old["dated"]:
+                    hints = old["hints"]
+                    old.update(it)
+                    old["hints"] = hints
+    out = list(seen.values())
+    for it in out:
+        it["triage"] = classify(it)
+    out.sort(key=lambda it: (it["triage"]["candidate"], it["triage"]["fresh"],
+                             it["triage"]["importance"], it["ts"]), reverse=True)
     return out, ok, len(jobs)
 
 
