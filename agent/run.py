@@ -85,7 +85,7 @@ class Ctx:
         pushed = False
         # push inmediato solo si el hecho es reciente (<= NEWS_PUSH_MAX_AGE_MIN, fecha real del feed y la IA no lo ve como viejo)
         recent = (kind != "noticia" or (dated and fresh and ts is not None
-                  and self.now - ts <= config.NEWS_PUSH_MAX_AGE_MIN * 60))
+                  and 0 <= self.now - ts <= config.NEWS_PUSH_MAX_AGE_MIN * 60))
         news_push = (kind == "noticia" and recent and config.NEWS_PUSH and severity >= config.NEWS_PUSH_MIN_SEV
                      and not (by == "reglas-ia" and self.fallback_pushes >= config.MAX_FALLBACK_PUSH))
         if config.DIGEST_ONLY and news_push:  # excepción: noticia de alto impacto => push inmediato, a cualquier hora (incluso con el mercado cerrado)
@@ -159,6 +159,15 @@ def news_job(ctx):
         return
     items, ok, total = sources.fetch_news()
     ctx.market["news_sources"] = {"ok": ok, "total": total}
+    from agent.news_market import okx_flow
+    from agent.breaking_sources import MARKET_ENDPOINTS
+    candidates = [i for i in items if i.get("breaking", {}).get("candidate")][:25]
+    ctx.market["breaking_review"] = {"ts": int(ctx.now), "items": candidates}
+    if any("BTC" in i["breaking"]["assets"] for i in candidates):
+        try:
+            ctx.market["breaking_review"]["btc_flow"] = okx_flow(sources.get(MARKET_ENDPOINTS["OKX BTC trades"], tries=1).json(), time.time())
+        except Exception as e:
+            ctx.market["breaking_review"]["btc_flow"] = {"status": "unavailable"}
     cutoff = ctx.now - config.NEWS_MAX_AGE_H * 3600
     if not ctx.st["seen"]:  # primer arranque: no inundar con noticias viejas
         for i in items:
@@ -166,7 +175,7 @@ def news_job(ctx):
         log.info("bootstrap: %d titulares marcados como vistos", len(items))
         return
     new = [i for i in items if i["ts"] >= cutoff and i["id"] not in ctx.st["seen"]]
-    new.sort(key=lambda i: -i["ts"])
+    new.sort(key=lambda i: (i.get("breaking", {}).get("candidate", False), i.get("triage", {}).get("importance", 0), i["ts"]), reverse=True)
     new = new[:config.MAX_NEWS_PER_CYCLE]
     if not new:
         return
