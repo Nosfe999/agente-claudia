@@ -75,7 +75,8 @@ def _fetch_feed(args):
 def fetch_news():
     jobs = [(_google_url(q), a, "") for a, c in config.ASSETS.items() for q in c["queries"]]
     jobs += [(_google_url(q), "MACRO", "") for q in config.MACRO_QUERIES]
-    from agent.breaking_sources import QUERIES
+    from agent.breaking_sources import QUERIES, FEEDS
+    jobs += [(FEEDS[n], "MACRO", n) for n in ("SEC press", "US Defense", "Apple newsroom")]
     jobs += [(_google_url(q), a, "") for a, queries in QUERIES.items() for q in queries]
     jobs += [(u, "MACRO", n) for n, u in config.EXTRA_FEEDS.items()]
     with ThreadPoolExecutor(max_workers=8) as ex:
@@ -86,6 +87,7 @@ def fetch_news():
     from agent.news_filter import classify
     from agent.breaking_news import detect
     from agent.news_verifier import verify
+    from agent.news_corroboration import corroborate
     seen = {}
     for _, items in results:
         for it in items:
@@ -105,6 +107,7 @@ def fetch_news():
         it["triage"] = classify(it)
         it["breaking"] = detect(it)
         it["verification"] = verify(it["breaking"])
+    corroborate(out)
     out.sort(key=lambda it: (it["triage"]["candidate"], it["triage"]["fresh"],
                              it["triage"]["importance"], it["ts"]), reverse=True)
     return out, ok, len(jobs)
