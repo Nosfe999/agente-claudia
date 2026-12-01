@@ -193,6 +193,9 @@ def news_job(ctx):
     for r in results:
         sev = max(1, r["severity"] - (1 if r["confidence"] < 0.5 else 0))
         it = r["item"]
+        # Experimental gate: unverified breaking candidates remain in review only.
+        if it.get("breaking", {}).get("candidate") and not it.get("verification", {}).get("alert_allowed"):
+            continue
         body = f"{r['reason']}\nConfianza {int(r['confidence'] * 100)}% · {it['title']} ({it['source']})"
         ctx.emit(",".join(r["assets"]), "noticia", r["direction"], sev, it["title"], body, it["link"],
                  it["source"], by=by, ts=it["ts"], dated=it.get("dated", True), fresh=r.get("fresh", True))
