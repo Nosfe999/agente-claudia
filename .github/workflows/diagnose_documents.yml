@@ -1,0 +1,22 @@
+name: Diagnose official documents
+on:
+  push:
+    branches: [audit/news-sources]
+    paths:
+      - agent/diagnose_documents.py
+      - agent/primary_evidence.py
+      - .github/workflows/diagnose_documents.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m agent.diagnose_documents
