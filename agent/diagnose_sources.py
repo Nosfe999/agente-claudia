@@ -31,6 +31,9 @@ SOURCES += [(n,u,"json") for n,u in MARKET_ENDPOINTS.items()]
 
 SOURCES += [(n,u,"json" if n=="FDIC failures API" else "rss") for n,u in ALTERNATIVES.items()]
 
+from agent.official_documents import OFAC_URL, FDIC_URL, ofac_records, fdic_records
+SOURCES += [("OFAC documents", OFAC_URL, "ofac"), ("FDIC documents", FDIC_URL, "fdic")]
+
 def probe(source):
     name, url, fmt = source
     start = time.monotonic()
@@ -42,7 +45,10 @@ def probe(source):
             body = response.read(5_000_001)
         if len(body) > 5_000_000:
             raise ValueError("response exceeds size limit")
-        if fmt == "rss":
+        if fmt in ("ofac", "fdic"):
+            records = ofac_records(body.decode("utf-8")) if fmt == "ofac" else fdic_records(json.loads(body))
+            result["records"] = len(records)
+        elif fmt == "rss":
             root = ET.fromstring(body)
             items = root.findall(".//item") + root.findall(".//{http://www.w3.org/2005/Atom}entry")
             result["records"] = len(items)
