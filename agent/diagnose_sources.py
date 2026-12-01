@@ -25,6 +25,10 @@ SOURCES = [
  ("Forex Factory", "https://nfs.faireconomy.media/ff_calendar_thisweek.json", "json"),
 ]
 
+from agent.breaking_sources import FEEDS, MARKET_ENDPOINTS
+SOURCES += [(n,u,"rss") for n,u in FEEDS.items() if n != "SEC press"]
+SOURCES += [(n,u,"json") for n,u in MARKET_ENDPOINTS.items()]
+
 def probe(source):
     name, url, fmt = source
     start = time.monotonic()
