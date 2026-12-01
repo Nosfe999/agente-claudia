@@ -15,8 +15,9 @@ import pytest  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def _no_network_positioning(monkeypatch):
+def _no_network_positioning(monkeypatch, tmp_path):
     """Los tests no tocan la red: las capas de red fallan por defecto (el agente debe seguir funcionando)."""
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
     def boom(*a, **k):
         raise RuntimeError("sin red en tests")
     monkeypatch.setattr(sources, "get", boom)
