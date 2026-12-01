@@ -82,6 +82,7 @@ def fetch_news():
     if ok == 0:
         raise RuntimeError("todas las fuentes de noticias fallaron")
     from agent.news_filter import classify
+    from agent.breaking_news import detect
     seen = {}
     for _, items in results:
         for it in items:
@@ -99,6 +100,7 @@ def fetch_news():
     out = list(seen.values())
     for it in out:
         it["triage"] = classify(it)
+        it["breaking"] = detect(it)
     out.sort(key=lambda it: (it["triage"]["candidate"], it["triage"]["fresh"],
                              it["triage"]["importance"], it["ts"]), reverse=True)
     return out, ok, len(jobs)
