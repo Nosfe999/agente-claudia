@@ -78,32 +78,32 @@ ASSETS = {
     "BTC": {
         "name": "Bitcoin", "yf": "BTC-USD", "kraken": "XBTUSD", "td": "BTC/USD",
         "daily_pct": 4.0, "h24": True,
-        "queries": ["bitcoin", "bitcoin miners sell BTC", "bitcoin ETF flows",
-                    "bitcoin treasury company", "crypto exchange hack OR liquidations"],
+        "queries": ["bitcoin ETF inflows OR outflows","bitcoin regulation OR SEC","bitcoin exchange hack OR insolvency","bitcoin liquidations OR funding","bitcoin treasury purchases OR sales"],
     },
     "XAUUSD": {
         "name": "Oro", "yf": "GC=F", "td": "XAU/USD", "daily_pct": 1.5, "h24": False,
-        "queries": ["gold price", "central banks gold buying", "gold safe haven"],
+        "queries": ["gold real yields OR Treasury yields","central bank gold purchases OR reserves","gold geopolitical risk OR safe haven"],
     },
     "EURUSD": {
         "name": "EUR/USD", "yf": "EURUSD=X", "td": "EUR/USD", "daily_pct": 0.7, "h24": False,
-        "queries": ["EUR/USD", "ECB interest rates euro", "US dollar index DXY"],
+        "queries": ["ECB rate decision OR guidance","eurozone inflation OR PMI","EUR/USD yield differential OR dollar"],
     },
     "NASDAQ": {
         "name": "Nasdaq 100", "yf": "NQ=F", "td": "NDX", "daily_pct": 2.0, "h24": False,
-        "queries": ["Nasdaq 100", "big tech earnings", "Nvidia OR Microsoft OR Apple stock"],
+        "queries": ["Nvidia OR Microsoft OR Apple earnings OR guidance","semiconductor export restrictions OR tariffs","Alphabet OR Amazon OR Meta earnings OR guidance"],
     },
     "SP500": {
         "name": "S&P 500", "yf": "ES=F", "td": "SPX", "daily_pct": 1.5, "h24": False,
-        "queries": ["S&P 500", "Wall Street stocks Fed", "US stocks selloff OR rally"],
+        "queries": ["S&P 500 earnings OR guidance","US retail sales OR GDP OR recession","US fiscal policy OR tariffs"],
     },
 }
 
-MACRO_QUERIES = ["Federal Reserve", "US CPI inflation", "nonfarm payrolls", "Trump tariffs",
-                 "oil prices OPEC", "geopolitical risk markets"]
+MACRO_QUERIES = ["Federal Reserve FOMC decision OR guidance", "US CPI OR core PCE inflation", "nonfarm payrolls OR unemployment", "US Treasury yields OR real yields", "US tariffs OR trade restrictions", "geopolitical escalation OR oil supply disruption"]
 
 EXTRA_FEEDS = {
     "CoinDesk": "https://www.coindesk.com/arc/outboundfeeds/rss/",
     "Cointelegraph": "https://cointelegraph.com/rss",
     "Fed": "https://www.federalreserve.gov/feeds/press_all.xml",
+    "BEA": "https://apps.bea.gov/rss/rss.xml",
+    "ECB": "https://www.ecb.europa.eu/rss/press.html",
 }
