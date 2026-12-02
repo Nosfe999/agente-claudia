@@ -66,6 +66,8 @@ def _fetch_feed(args):
     url, hint, src = args
     try:
         items = parse_feed(get(url, tries=1).content, hint, src)
+        for item in items:
+            item["feed_url"] = url
         return bool(items), items
     except Exception as e:
         log.warning("feed falló %s: %s", url[:70], e)
@@ -92,7 +94,7 @@ def fetch_news():
     seen = {}
     for _, items in results:
         for it in items:
-            evidence = {k: it.get(k) for k in ("title","source","link","ts","dated","date_basis","summary")}
+            evidence = {k: it.get(k) for k in ("title","source","link","ts","dated","date_basis","summary","feed_url")}
             if it["id"] not in seen:
                 it["reports"] = [evidence]
                 it["hints"] = [it["hint"]]
@@ -104,9 +106,7 @@ def fetch_news():
                 if it["hint"] not in old["hints"]:
                     old["hints"].append(it["hint"])
                 if it["dated"] and not old["dated"]:
-                    hints = old["hints"]
                     old.update(it)
-                    old["hints"] = hints
     out = list(seen.values())
     for it in out:
         it["triage"] = classify(it)

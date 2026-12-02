@@ -4,6 +4,8 @@ on:
     branches: [audit/news-sources]
     paths:
       - agent/digest_pilot.py
+      - agent/run.py
+      - agent/sessions.py
       - .github/workflows/digest_pilot.yml
 
 permissions:

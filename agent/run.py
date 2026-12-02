@@ -62,6 +62,7 @@ def cooldown_ok(st, key, minutes, now):
 class Ctx:
     def __init__(self):
         self.now = time.time()
+        self.started = time.monotonic()
         self.st = load("state.json", {})
         for k, d in (("seen", {}), ("cooldown", {}), ("fails", {}), ("last", {}), ("err", {})):
             self.st.setdefault(k, d)
@@ -74,6 +75,9 @@ class Ctx:
         self.closed, self.reopen_ts = market_window(self.now)
         self.muted = 0  # push omitidos por mercado cerrado
 
+    def clock(self):
+        return self.now + time.monotonic() - self.started
+
     def _muted(self, asset):
         """Mercado cerrado: se silencian los activos que no operan 24/7 (BTC sigue, salvo WEEKEND_BTC_PUSH=0)."""
         if not self.closed:
@@ -81,20 +85,20 @@ class Ctx:
         return any(a != "BTC" or not config.WEEKEND_BTC_PUSH for a in asset.split(","))
 
     def emit(self, asset, kind, direction, severity, title, body="", link="", source="", by="reglas",
-             ts=None, dated=True, fresh=True, push_eligible=True):
+             ts=None, dated=True, fresh=True, push_eligible=True, evidence=None):
         pushed = False
         # push inmediato solo si el hecho es reciente (<= NEWS_PUSH_MAX_AGE_MIN, fecha real del feed y la IA no lo ve como viejo)
         recent = (kind != "noticia" or (dated and fresh and ts is not None
                   and 0 <= self.now - ts <= config.NEWS_PUSH_MAX_AGE_MIN * 60))
         news_push = (kind == "noticia" and push_eligible and recent and config.NEWS_PUSH and severity >= config.NEWS_PUSH_MIN_SEV
                      and not (by == "reglas-ia" and self.fallback_pushes >= config.MAX_FALLBACK_PUSH))
-        if config.DIGEST_ONLY and news_push:  # excepción: noticia de alto impacto => push inmediato, a cualquier hora (incluso con el mercado cerrado)
+        if news_push:  # excepción: noticia de alto impacto => push inmediato, a cualquier hora (incluso con el mercado cerrado)
             pushed = notify.push(f"{EMOJI.get(direction, '⚪')} {asset} {direction} · {severity}/5"[:120], body or title,
                                  priority=severity, tags=[TAG.get(direction, "warning")], click=link)
             self.pushes += pushed
             if by == "reglas-ia":
                 self.fallback_pushes += 1
-        elif config.DIGEST_ONLY or (kind == "noticia" and not push_eligible):
+        elif config.DIGEST_ONLY or (kind == "noticia" and (not push_eligible or evidence)):
             pass  # modo resumen: la alerta solo se guarda; el aviso va en el resumen de la killzone
         elif severity >= config.MIN_SEVERITY and self._muted(asset):
             self.muted += 1
@@ -113,7 +117,9 @@ class Ctx:
                                "severity": severity, "title": title, "body": body, "link": link,
                                "source": source, "pushed": int(pushed), "by": by,
                                **({"published_ts": ts if dated else 0, "evidence_verified": push_eligible}
-                                  if kind == "noticia" and ts is not None else {})})
+                                  if kind == "noticia" and ts is not None else {}),
+                               **(evidence or {})})
+        return pushed
 
 
 def job(ctx, name, fn):
@@ -156,16 +162,62 @@ def price_job(ctx):
             f"{a}: {v.get('error', '')[:60]}" for a, v in status.items()))
 
 
+def verified_news_job(ctx, items):
+    from . import verified_news
+
+    accepted = ctx.st.setdefault("verified_pushes", {})
+    checked = set()
+    matched = set()
+    max_age = min(120, config.NEWS_PUSH_MAX_AGE_MIN) * 60
+    for item in items:
+        for report in item.get("reports", []):
+            url = verified_news.candidate_report(report, ctx.now, max_age)
+            if not url:
+                continue
+            if url in accepted:
+                matched.add(item["id"])
+                continue
+            if url in checked:
+                continue
+            checked.add(url)
+            event = verified_news.verify_rate_change(url, report)
+            if not event:
+                continue
+            matched.add(item["id"])
+            published = datetime.fromtimestamp(event["published_ts"], ZoneInfo(config.LOCAL_TZ))
+            detected = ctx.clock()
+            if not 0 <= detected - event["published_ts"] <= max_age:
+                continue
+            body = (f"{event['title']} · Fed · {published:%d/%m %H:%M %Z}\n"
+                    f"Impacto posible: {event['impact']}")
+            evidence = {"document_sha256": event["sha256"], "verified_ts": int(detected)}
+            ctx.alerts = [a for a in ctx.alerts if not (
+                a.get("kind") == "noticia" and a.get("link") == url and a.get("document_sha256")
+            )]
+            pushed = ctx.emit(
+                ",".join(config.ASSETS), "noticia", "neutral", 5, event["title"], body,
+                url, "Federal Reserve", by="documento oficial", ts=event["published_ts"],
+                evidence=evidence,
+            )
+            if pushed:
+                accepted_at = int(ctx.clock())
+                accepted[url] = accepted_at
+                ctx.alerts[0].update(ntfy_accepted_ts=accepted_at,
+                                     publication_to_ntfy_s=accepted_at - event["published_ts"])
+    return matched
+
+
 def news_job(ctx):
     if ctx.now - ctx.st["last"].get("noticias_fetch", 0) < config.NEWS_EVERY_MIN * 60:
         return
     items, ok, total = sources.fetch_news()
     ctx.st["last"]["noticias_fetch"] = ctx.now
     ctx.market["news_sources"] = {"ok": ok, "total": total}
+    verified = verified_news_job(ctx, items)
     from agent.news_market import btc_flow
     from agent.primary_evidence import review_candidates
 
-    candidates = [i for i in items if i.get("breaking", {}).get("candidate")][:25]
+    candidates = [i for i in items if i["id"] not in verified and i.get("breaking", {}).get("candidate")][:25]
     review = {"ts": int(ctx.now), "items": candidates}
     review["primary_documents"] = review_candidates(candidates)
     if any("BTC" in i["breaking"]["assets"] for i in candidates):
@@ -204,7 +256,7 @@ def news_job(ctx):
             ctx.st["seen"][i["id"]] = ctx.now
         log.info("bootstrap: %d titulares marcados como vistos", len(items))
         return
-    new = [i for i in items if i["ts"] >= cutoff and i["id"] not in ctx.st["seen"]]
+    new = [i for i in items if i["ts"] >= cutoff and i["id"] not in ctx.st["seen"] and i["id"] not in verified]
     new.sort(key=lambda i: (i.get("breaking", {}).get("candidate", False), i.get("triage", {}).get("importance", 0), i["ts"]), reverse=True)
     new = new[:config.MAX_NEWS_PER_CYCLE]
     if not new:
@@ -506,7 +558,7 @@ def digest_context(ctx, header, plans=None):
 
 
 def fallback_digest(ctx):
-    """Resumen sin IA: estructura 4h + noticias (o cambio de 4h si no hay estructura). Solo si ninguna IA responde."""
+    """Resumen por reglas cuando falta tiempo o la IA no está disponible."""
     L = ["NOTICIAS"]
     news = digest_news(ctx)[:4]
     for item in news:
@@ -642,34 +694,74 @@ def score_job(ctx):
             scorecard.close(ctx.score, r, res, _day(r["ts"]))
 
 
-def digest_job(ctx):
+def digest_job(ctx, fast=False):
     """Emite un resumen por sesión entre la hora prevista y su apertura de referencia."""
     if not config.DIGEST_ONLY or ctx.closed:
         return
-    window = sessions.due_window(ctx.now)
+    window = sessions.due_window(ctx.clock())
     if not window or ctx.st.get("last_digest") == window.key:
         return
     header = kz_header(window)
-    structure_job(ctx)
+    if not fast:
+        structure_job(ctx)
     plans = digest_plans(ctx)
-    try:
-        text, by = ensure_plans(llm.digest(ctx.st, digest_context(ctx, header, plans)), plans), "ia"
-    except llm.LLMUnavailable:
+    if fast:
         text, by = fallback_digest(ctx), "reglas"
+    else:
+        try:
+            text, by = ensure_plans(llm.digest(ctx.st, digest_context(ctx, header, plans)), plans), "ia"
+        except llm.LLMUnavailable:
+            text, by = fallback_digest(ctx), "reglas"
     extra = score_lines(ctx)
     text = text + ("\n" + extra if extra else "")
+    generated = ctx.clock()
+    ctx.st.setdefault("digest_attempts", {})[window.key] = int(generated)
+    deadline = window.reference.timestamp()
+    if generated >= deadline:
+        log.warning("Resumen %s venció antes de enviarse", window.key)
+        return
     pushed = notify.push(header, text, priority=4, tags=["newspaper"])
+    accepted = ctx.clock() if pushed else None
     if not pushed and config.NTFY_TOPIC:
         raise RuntimeError("ntfy no aceptó el resumen")  # sin marcar: reintenta en el próximo ciclo
     ctx.st["last_digest"] = window.key
     ctx.pushes += pushed
     ctx.alerts.insert(0, {"ts": int(ctx.now), "asset": "MACRO", "kind": "briefing", "direction": "neutral",
                           "severity": 1, "title": header, "body": text, "link": "",
-                          "source": "IA" if by == "ia" else "reglas", "pushed": int(pushed), "by": by})
+                          "source": "IA" if by == "ia" else "reglas", "pushed": int(pushed), "by": by,
+                          "session_key": window.key, "generated_ts": int(generated),
+                          "deadline_ts": int(deadline), "ntfy_accepted_ts": int(accepted) if accepted else None,
+                          "on_time": accepted < deadline if accepted else False})
     try:
         score_record(ctx, window, plans)
     except Exception:  # el registro de aciertos nunca debe afectar al resumen ya enviado
         log.exception("registro de aciertos")
+
+
+def audit_digest_windows(ctx):
+    """Report recent missed deadlines even when no runner started during the window."""
+    history = ctx.st.setdefault("digest_windows", {})
+    attempts = ctx.st.setdefault("digest_attempts", {})
+    end = ctx.clock()
+    for window in sessions.scheduled_windows(end - 3 * 86400, end, 4):
+        deadline = window.reference.timestamp()
+        if deadline > end or window.key in history:
+            continue
+        record = next((a for a in ctx.alerts if a.get("session_key") == window.key), {})
+        accepted = record.get("ntfy_accepted_ts")
+        if accepted:
+            status = "on_time" if record["on_time"] else "accepted_late"
+        elif window.key in attempts:
+            status = "attempted_without_acceptance"
+        else:
+            status = "no_recorded_attempt"
+        history[window.key] = {"deadline_ts": int(deadline), "status": status,
+                               "ntfy_accepted_ts": accepted}
+        if status != "on_time":
+            log.warning("Resumen %s: %s", window.key, status)
+    ctx.st["digest_windows"] = {key: row for key, row in history.items()
+                                if row["deadline_ts"] >= end - 14 * 86400}
+    ctx.st["digest_attempts"] = {key: ts for key, ts in attempts.items() if ts >= end - 14 * 86400}
 
 
 def briefing_job(ctx):
@@ -696,7 +788,14 @@ def briefing_job(ctx):
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     ctx = Ctx()
+    window = sessions.due_window(ctx.clock())
+    if window and window.reference.timestamp() - ctx.clock() < 180:
+        job(ctx, "resumen", lambda: digest_job(ctx, fast=True))
     job(ctx, "precios", lambda: price_job(ctx))
+    window = sessions.due_window(ctx.clock())
+    if window:
+        fast = window.reference.timestamp() - ctx.clock() < 180
+        job(ctx, "resumen", lambda: digest_job(ctx, fast=fast))
     job(ctx, "calendario", lambda: calendar_job(ctx))
     job(ctx, "documentos", lambda: documentary_job(ctx))
     job(ctx, "noticias", lambda: news_job(ctx))
@@ -705,12 +804,15 @@ def main():
     dxy_rsi_job(ctx)
     job(ctx, "briefing", lambda: briefing_job(ctx))
     job(ctx, "aciertos", lambda: score_job(ctx))
-    job(ctx, "resumen", lambda: digest_job(ctx))
+    job(ctx, "resumen", lambda: digest_job(ctx, fast=True))
 
+    if config.DIGEST_ONLY:
+        audit_digest_windows(ctx)
     ctx.alerts = ctx.alerts[:MAX_ALERTS]
     cut = ctx.now - 3 * 86400
     ctx.st["seen"] = {k: v for k, v in ctx.st["seen"].items() if v >= cut}
     ctx.st["cooldown"] = {k: v for k, v in ctx.st["cooldown"].items() if v >= ctx.now - 2 * 86400}
+    ctx.st["verified_pushes"] = {url: ts for url, ts in ctx.st.get("verified_pushes", {}).items() if ts >= cut}
     ctx.market["updated"] = int(ctx.now)
     ctx.market["calendar"] = [e for e in ctx.market.get("calendar", []) if ctx.now - 7200 < e["ts"] < ctx.now + 172800]
 
@@ -728,7 +830,7 @@ def main():
         "model": config.GEMINI_MODEL or ctx.st.get("model", ""),
         "ia_configured": llm.configured(), "gemini_configured": llm.configured(),  # gemini_configured: compat. app
         "ntfy_configured": bool(config.NTFY_TOPIC),
-        "pushes": ctx.pushes,
+        "pushes": ctx.pushes, "digest_windows": ctx.st.get("digest_windows", {}),
         "market_closed": ctx.closed, "reopen_ts": ctx.reopen_ts, "muted": ctx.muted,
         "btc_push": bool(config.WEEKEND_BTC_PUSH), "digest_only": bool(config.DIGEST_ONLY),
     })
