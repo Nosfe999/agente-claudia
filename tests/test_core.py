@@ -561,8 +561,8 @@ def test_digest_plan_text_records_and_job_resolves(monkeypatch):
     rec = op[0]
     assert rec["dir"] in ("alcista", "bajista") and abs(rec["tp"] - rec["entry"]) == 2 * abs(rec["entry"] - rec["sl"])
     assert "PLAN 1:2 calculado" in seen["ctx"]
-    body = pushed[0][1]                                    # la IA omitió el plan: se añade exacto
-    assert "PLAN 1:2" in body and runmod.px(rec["sl"]) in body and runmod.px(rec["tp"]) in body
+    body = pushed[0][1]                                    # la IA omitió el análisis: se usa el resumen por reglas
+    assert "XAUUSD" in body and runmod.px(rec["sl"]) in body and runmod.px(rec["tp"]) in body
     rec["bar_ts"] = rec["ts"] - 900
     d = 1 if rec["dir"] == "alcista" else -1
     px = rec["tp"] + d * 0.1                               # el precio alcanza el TP
@@ -579,11 +579,16 @@ def test_digest_plan_text_records_and_job_resolves(monkeypatch):
     assert "RESULTADO Londres: XAUUSD ✅TP" in line and "hoy 1/1 (100%)" in line and "año 1/1" in line
 
 
-def test_ensure_plans_keeps_ai_text_when_complete():
-    pl = {"XAUUSD": {"entry": 100.0, "sl": 98.0, "tp": 104.0, "rr": 2.0, "dir": "alcista"}}
-    txt = "🟢 XAUUSD alcista\n entrada 100.00 · SL 98.00 · TP 104.00 (1:2)"
-    assert runmod.ensure_plans(txt, pl) == txt
-    assert "PLAN 1:2" in runmod.ensure_plans("🟢 XAUUSD alcista", pl)
+def test_digest_analysis_requires_named_assets_and_plans_in_their_own_blocks():
+    plans = {"XAUUSD": {"entry": 100.0, "sl": 98.0, "tp": 104.0, "rr": 2.0, "dir": "alcista"}}
+    expected = {"XAUUSD": "alcista", "BTC": "neutral"}
+    line = "entrada 100.00 · SL 98.00 · TP 104.00 (1:2)"
+    text = f"**ANÁLISIS**\n🟢 XAUUSD alcista · técnica\n {line}\n⚪ BTC neutral · técnica\n\n**CONTEXTO**\nVIX"
+    assert runmod.valid_digest_analysis(text, expected, plans)
+    assert not runmod.valid_digest_analysis(text.replace("XAUUSD ", ""), expected, plans)
+    assert not runmod.valid_digest_analysis(text.replace("BTC", "XAUUSD"), expected, plans)
+    assert not runmod.valid_digest_analysis(text.replace(line, "") + f"\n{line}", expected, plans)
+    assert not runmod.valid_digest_analysis(text.replace("SL 98.00", "SL 97.00"), expected, plans)
 
 
 # ---------------- posicionamiento (COT, funding, DXY/10Y/VIX) ----------------
