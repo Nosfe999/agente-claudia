@@ -105,7 +105,8 @@ class Ctx:
             age = int((self.now-ts)/60) if ts else 0
             timing = f"hace {age} min · " if age >= 15 else ""
             pushed = notify.push(f"{asset} · {timing}{title}"[:120], f"{asset} · {body or title}",
-                                 priority=severity, tags=[TAG.get(direction, "warning")], click=link)
+                                 priority=severity, tags=[TAG.get(direction, "warning")], click=link,
+                                 reservation=(evidence or {}).get("event_id"))
             self.pushes += pushed
             if by == "reglas-ia":
                 self.fallback_pushes += 1
@@ -174,7 +175,7 @@ def price_job(ctx):
 
 
 def verified_news_job(ctx, items):
-    from . import verified_news
+    from . import verified_news, issuer_release
 
     accepted = ctx.st.setdefault("verified_pushes", {})
     checked = set()
@@ -182,24 +183,40 @@ def verified_news_job(ctx, items):
     max_age = min(120, config.NEWS_PUSH_MAX_AGE_MIN) * 60
     for item in items:
         for report in item.get("reports", []):
-            url = verified_news.candidate_report(report, ctx.now, max_age)
+            url = verified_news.candidate_report(report, ctx.now, 86400)
+            verifier = verified_news.verify_rate_change
+            if not url:
+                url = issuer_release.candidate(report, ctx.now, 86400)
+                verifier = issuer_release.verify
             if not url:
                 continue
             if url in checked:
+                if url in accepted:
+                    matched.add(item["id"])
                 continue
             checked.add(url)
+            if url + "|expired" in ctx.st.get("urgent_audit", {}):
+                matched.add(item["id"])
+                continue
             first = ctx.st.setdefault("news_first_seen", {}).setdefault(url, int(ctx.clock()))
-            event = verified_news.verify_rate_change(url, report)
+            event = verifier(url, report)
             if not event:
                 continue
             matched.add(item["id"])
+            source = event.get("source", "Federal Reserve")
+            symbols = event.get("symbols", list(config.ASSETS))
             old = next((a for a in ctx.alerts if a.get("link") == url and a.get("pushed")
                         and a.get("document_sha256")), {})
             if url in accepted and (not old or (old["title"], old.get("actual")) == (event["title"], event.get("actual"))):
                 continue
             published = datetime.fromtimestamp(event["published_ts"], ZoneInfo(config.LOCAL_TZ))
             detected = ctx.clock()
-            if not 0 <= detected - event["published_ts"] <= max_age:
+            if detected < event["published_ts"]:
+                continue
+            if detected - event["published_ts"] > max_age:
+                missed = ctx.st.setdefault("urgent_audit", {})
+                missed.setdefault(url + "|expired", {"published_ts":event["published_ts"], "detected_ts":first,
+                                  "verified_ts":int(detected), "reason":"fuera de ventana"})
                 continue
             age = int((detected - event["published_ts"]) / 60)
             late = f"Hace {age} min · " if age >= 15 else ""
@@ -207,14 +224,14 @@ def verified_news_job(ctx, items):
             for symbol, snap in ctx.market.get("snapshots", {}).items():
                 obs = snap.get("news_market", {})
                 end = obs.get("bar_end", 0)
-                if (symbol in config.ASSETS and obs.get("status") == "observed"
+                if (symbol in symbols and snap.get("asset",symbol) == symbol and obs.get("status") == "observed"
                         and event["published_ts"] <= end - 900 and 0 <= detected-end <= 1800):
                     changes.append(f"{symbol} {obs['return_15m_pct']:+.2f}% 15 min hasta {decision.local(end)}")
             price = "; ".join(changes) or "sin precios fiables posteriores"
             update = f"Rectificación del aviso {decision.local(old['ts'])}. " if old else ""
-            body = (f"{late}{update}{event['title']} · confirmada por Fed · {published:%d/%m %H:%M} PY\n"
+            body = (f"{late}{update}{event['title']} · confirmada por {source} · {published:%d/%m %H:%M} PY\n"
                     f"Dato: {event.get('actual') or 's/d'} · consenso s/d · revisión previa s/d.\n"
-                    f"Precio: {price}. Causalidad sin verificar.\n{verified_news.scenarios(event)}")
+                    f"Precio: {price}. Causalidad sin verificar.\n{event.get('scenarios') or verified_news.scenarios(event)}")
             event_id = url + "|" + event["title"] + "|" + str(event.get("actual")) + "|" + str(old.get("ntfy_accepted_ts", 0))
             ledger = ctx.st.setdefault("urgent_audit", {})
             audit = ledger.setdefault(event_id, {"published_ts":event["published_ts"], "detected_ts":first})
@@ -226,8 +243,8 @@ def verified_news_job(ctx, items):
                 continue
             ctx.alerts = [a for a in ctx.alerts if not (a.get("event_id") == event_id and not a.get("pushed"))]
             pushed = ctx.emit(
-                ",".join(config.ASSETS), "noticia", "neutral", 5, event["title"], body,
-                url, "Federal Reserve", by="documento oficial", ts=event["published_ts"],
+                ",".join(symbols), "noticia", "neutral", 5, event["title"], body,
+                url, source, by="documento oficial", ts=event["published_ts"],
                 evidence=evidence,
             )
             if pushed:
@@ -306,7 +323,7 @@ def news_job(ctx):
     for i in new:  # solo marcamos tras clasificar (si falla todo, reintenta)
         ctx.st["seen"][i["id"]] = ctx.now
     for r in results:
-        sev = max(1, r["severity"] - (1 if r["confidence"] < 0.5 else 0))
+        sev = r["severity"]
         it = r["item"]
         # Experimental gate: unverified breaking candidates remain in review only.
         # Unconfirmed breaking candidates are retained in breaking_review and in the app.
@@ -776,7 +793,7 @@ def digest_job(ctx, fast=False):
     lead = next((r["symbol"] for r in report["rows"] if r["priority"]), None)
     if lead:
         header = lead + " · " + header
-    pushed = notify.push(header, text, priority=4, tags=["newspaper"])
+    pushed = notify.push(header, text, priority=4, tags=["newspaper"], reservation=window.key)
     accepted = ctx.clock() if pushed else None
     if not pushed and config.NTFY_TOPIC:
         raise RuntimeError("ntfy no aceptó el resumen")  # sin marcar: reintenta en el próximo ciclo

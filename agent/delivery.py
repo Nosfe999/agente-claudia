@@ -27,6 +27,17 @@ def reserve(event):
     return True
 
 
+def release_rejected(event):
+    """Only the holder calls this after an explicit ntfy rejection."""
+    token = os.getenv("CLAUDIA_RESERVATION_TOKEN")
+    if token:
+        root = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/git/refs"
+        digest = hashlib.sha256(event.encode()).hexdigest()
+        response = requests.delete(f"{root}/tags/claudia-delivery/{digest}",
+                                   headers={"Authorization": "Bearer " + token}, timeout=6)
+        response.raise_for_status()
+
+
 def distribution(values):
     ordered = sorted(values)
     return {"n":len(ordered), "median_s":median(ordered) if ordered else None,

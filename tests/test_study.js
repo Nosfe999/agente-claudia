@@ -14,3 +14,11 @@ test('paired first opportunity, costs, daily cap, expiry and version isolation',
  assert.equal(stats.filtered.n,0);assert.equal(stats.avoided,1);assert.equal(stats.pairedDelta,1.1);
  assert.throws(()=>s.close(loss,'TP',103,now+5));
 });
+test('historic New York briefing rebuilt from timestamp, session and recorded symbols',()=>{
+ const {historicalBrief}=require('../docs/lib');
+ const f=require('./fixtures/ny_20261203.json');
+ const out=historicalBrief(f,{done:f.original_records});
+ assert.match(out,/BTC · Nueva York · bajista/);
+ assert.doesNotMatch(out,/entrada|XAUUSD/);
+ assert.doesNotMatch(historicalBrief({...f,ts:f.ts+1},{done:f.original_records}),/BTC/);
+});

@@ -125,3 +125,59 @@ def test_bias_endpoint_is_dated_and_separate():
     assert "outcome" not in next(iter(book.values()))
     evaluation.observe(book,m,end)
     assert next(iter(book.values()))["outcome"]=="favorable"
+
+
+def test_corporate_release_is_the_fact_not_the_price_move(monkeypatch):
+    from agent import issuer_release
+    feed="https://nvidianews.nvidia.com/cats/press_release.xml"
+    url="https://nvidianews.nvidia.com/news/quarterly-report"
+    title="NVIDIA Announces Financial Results for Third Quarter Fiscal 2027"
+    rec={"title":title,"feed_url":feed,"link":url,"ts":NOW,"date_basis":"published"}
+    assert issuer_release.candidate(rec,NOW,7200)==url
+    assert issuer_release.candidate(dict(rec,link="https://other.example/news/a"),NOW,7200) is None
+    monkeypatch.setattr(issuer_release.primary_evidence,"retrieve",lambda url:{"status":"retrieved_for_review","sha256":"sha","excerpt":title})
+    event=issuer_release.verify(url,rec)
+    assert event["symbols"]==["NASDAQ","SP500"] and "resultados" in event["title"]
+    assert issuer_release.verify(url,dict(rec,title=title+" shares fell 15%")) is None
+
+
+def test_missing_ai_symbol_uses_only_unambiguous_original(caplog):
+    from agent import llm
+    raw='[{"i":0,"direction":"bajista"}]'
+    assert llm.parse_classification(raw,[{"asset":"BTC"}])[0]["assets"]==["BTC"]
+    assert not llm.parse_classification(raw,[{"hints":["BTC","XAUUSD"],"price":51000}])
+    assert "ambiguo" in caplog.text
+
+
+def test_only_explicit_rejection_releases_reservation(monkeypatch):
+    import requests
+    from agent import notify
+    monkeypatch.setattr(config,"NTFY_TOPIC","mock")
+    release=Mock()
+    monkeypatch.setattr(delivery,"release_rejected",release)
+    response=Mock(status_code=429)
+    response.raise_for_status.side_effect=requests.HTTPError()
+    monkeypatch.setattr(notify.requests,"post",Mock(return_value=response))
+    assert not notify.push("x","x",reservation="key")
+    release.assert_called_once_with("key")
+    monkeypatch.setattr(notify.requests,"post",Mock(side_effect=requests.Timeout()))
+    assert not notify.push("x","x",reservation="unknown")
+    release.assert_called_once()
+
+
+def test_historical_report_outside_push_window_is_audited(monkeypatch,tmp_path):
+    monkeypatch.setattr(config,"DATA_DIR",tmp_path)
+    ctx=run.Ctx()
+    ctx.now=NOW
+    monkeypatch.setattr(ctx,"clock",lambda:NOW)
+    sent=Mock()
+    monkeypatch.setattr(run.notify,"push",sent)
+    from agent import issuer_release
+    feed="https://www.apple.com/newsroom/rss-feed.rss"
+    url="https://www.apple.com/newsroom/2026/12/apple-reports"
+    title="Apple reports fourth quarter results"
+    report={"feed_url":feed,"date_basis":"published","link":url,"ts":NOW-10800,"title":title}
+    monkeypatch.setattr(issuer_release.primary_evidence,"retrieve",lambda url:{"status":"retrieved_for_review","sha256":"x","excerpt":title})
+    run.verified_news_job(ctx,[{"id":"a","reports":[report]}])
+    assert not sent.called
+    assert delivery.metrics({},ctx.st["urgent_audit"])["urgent_without_acceptance"]==1

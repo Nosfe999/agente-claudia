@@ -117,15 +117,17 @@ function posCards(d){
 const views={
  async alerts(){
   const a=await data('alerts.json');
+  const historical=a.some(x=>x.session_key&&!x.decision)?await data('scorecard.json').catch(()=>null):null;
   const list=a.filter(x=>(x.severity>=2||x.session_key)&&(filter==='ALL'||x.asset.split(',').includes(filter)||x.decision?.rows.some(r=>r.symbol===filter)));
   const chips=['ALL','BTC','XAUUSD','EURUSD','NASDAQ','SP500','MACRO'].map(x=>`<button class="chip ${x===filter?'on':''}" data-f="${x}">${x==='ALL'?'Todos':x}</button>`).join('');
   $('#m').innerHTML=staleBanner()+`<div class="chips" id="chips">${chips}</div>`+(list.length?list.slice(0,60).map(x=>{
     const l=safeUrl(x.link);
-    return `<div class="card s${x.severity} ${esc(x.direction)}"><div class="row"><b>${esc(x.asset)}</b><span class="mut">${ago(x.ts)} · ${x.severity}/5${x.by&&x.by.startsWith('reglas')?' · sin IA':''}</span></div>
+    return `<div class="card s${x.severity} ${esc(x.direction)}"><div class="row"><b>${esc(x.decision?.rows.find(r=>r.priority)?.symbol || (x.decision?'Sesión':x.asset))}</b><span class="mut">${ago(x.ts)} · ${x.severity}/5${x.by&&x.by.startsWith('reglas')?' · sin IA':''}</span></div>
     <div style="margin:4px 0">${l?`<a href="${esc(l)}" target="_blank" rel="noopener">${esc(x.title)}</a>`:esc(x.title)}</div>
-    <pre class="mut">${esc(x.session_key && !x.decision ? 'Resumen histórico sin bloques verificables por activo.' : x.body)}</pre>
+    <pre class="mut">${esc(x.session_key && !x.decision ? Lib.historicalBrief(x,historical) : x.body)}</pre>
     ${x.decision?x.decision.rows.filter(r=>r.priority && safeUrl(r.url)).map(r=>`<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.symbol)} · ${esc(r.source)}</a>`).join(' · '):''}
     ${x.price_observation?.status==='observada'?`Precio observado ${esc(x.price_observation.observed_pct.toFixed(2))}% · ${fmtT(x.price_observation.start)}–${fmtT(x.price_observation.end)} · ${esc(x.price_observation.source)}`:''}
+    ${x.first_detected_ts?`<div class="mut">Publicado ${fmtT(x.published_ts)} · detectado ${fmtT(x.first_detected_ts)} · verificado ${fmtT(x.verified_ts)} PY</div>`:''}
     ${x.kind==='noticia'?esc([x.claim_status||'sin verificar',x.claim_scope,x.causality&&'causa '+x.causality].filter(Boolean).join(' · ')):''}
     ${x.pushed?`<div class="mut">ntfy ${x.ntfy_accepted_ts?fmtT(x.ntfy_accepted_ts):'sin hora registrada'} · Android desconocido</div>`:''}</div>`}).join(''):'<div class="card mut">Sin alertas todavía. El agente está vigilando.</div>')
     +'<p class="disc">Información, no asesoría financiera.</p>';

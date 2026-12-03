@@ -383,10 +383,19 @@ def parse_classification(text, items):
     out = []
     for r in arr:
         try:
-            item = items[int(r["i"])]
+            index = int(r["i"])
+            if index < 0:
+                continue
+            item = items[index]
             assets = [a for a in r.get("assets", []) if a in config.ASSETS]
             if not assets:
-                continue
+                source_symbols = {item.get("asset")} & set(config.ASSETS)
+                if not source_symbols:
+                    source_symbols = set(item.get("hints", [item.get("hint")])) & set(config.ASSETS)
+                if len(source_symbols) != 1:
+                    logging.getLogger("llm").warning("Activo omitido: registro ambiguo %s", item.get("id", index))
+                    continue
+                assets = list(source_symbols)
             d = r.get("direction", "neutral")
             d = d if d in ("alcista", "bajista", "neutral") else "neutral"
             out.append({"item": item, "assets": assets, "direction": d,

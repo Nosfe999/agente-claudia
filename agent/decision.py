@@ -89,6 +89,10 @@ def build(market, alerts, previous, session, now, fetched):
                 changes.append(f"{symbol} cambió el nivel")
     if changes:
         delta = ", ".join(changes)
+    if ranked:
+        top = ranked[0]
+        extreme = "mín." if top["direction"] == "alcista" else "máx."
+        first += f" · {extreme} {top['level']:g} ({top['instrument']})"
     lines = [f"{first} · Δ {delta} · {coverage}"]
     if facts and not ranked:
         lines.append(f"{facts[0]['asset']} · {facts[0]['title']} · {facts[0]['source']} {local(facts[0]['published_ts'])}")
