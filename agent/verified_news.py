@@ -48,10 +48,25 @@ def verify_rate_change(url, report):
     if len(decisions) != 1:
         return None
     decision = decisions.pop()
+    target = re.search(RATE_DECISION.pattern + r" to ([0-9 /¼½¾.−–-]+(?:to [0-9 /¼½¾.−–-]+)? percent)", document["excerpt"], re.I)
     return {
+        "actual":target.group(2).strip() if target else None,
         "url": url,
         "published_ts": report["ts"],
         "sha256": document["sha256"],
         "title": "La Fed recorta la tasa" if decision == "lower" else "La Fed sube la tasa",
         "impact": CONDITIONAL_IMPACT[decision],
     }
+
+
+def scenarios(event):
+    lower = event["title"] == "La Fed recorta la tasa"
+    dollar = "cede" if lower else "sube"
+    side = "alcista" if lower else "bajista"
+    return "\n".join([
+        f"EURUSD · EUR/USD {side} si el dólar {dollar}.",
+        f"XAUUSD · {side} si el rendimiento real {dollar}.",
+        "BTC · observar reacción del mercado cripto.",
+        "NASDAQ · observar rendimientos y apertura.",
+        "SP500 · observar amplitud de la reacción.",
+    ])

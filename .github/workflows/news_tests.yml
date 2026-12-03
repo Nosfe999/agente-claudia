@@ -1,5 +1,7 @@
 name: News filter tests
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [audit/news-sources]
 permissions:
@@ -16,4 +18,4 @@ jobs:
       - run: pip install -r requirements.txt pytest
       - run: python -m compileall -q agent
       - run: python -m pytest -q tests
-      - run: node --test tests/test_lib.js
+      - run: node --test tests/test*.js

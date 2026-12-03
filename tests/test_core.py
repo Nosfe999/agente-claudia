@@ -367,7 +367,7 @@ def test_digest_fallback_when_ia_down(monkeypatch):
     assert pushed == []  # aún no empieza la ventana de envío
     ctx.now = _ts_ny(2026, 11, 11, 7, 45)
     runmod.digest_job(ctx)
-    assert len(pushed) == 1 and "sin IA" in pushed[0][1] and pushed[0][0].startswith("🇺🇸 Nueva York (09:00–13:00)")
+    assert len(pushed) == 1 and "Sin prioridad operativa" in pushed[0][1] and pushed[0][0].startswith("🇺🇸 Nueva York (09:00–13:00)")
 
 
 def test_digest_only_mutes_individual_alerts(monkeypatch):
@@ -560,9 +560,9 @@ def test_digest_plan_text_records_and_job_resolves(monkeypatch):
     assert len(op) == 1 and op[0]["asset"] == "XAUUSD" and op[0]["slot"] == "Londres" and op[0]["hz"] == 3.75
     rec = op[0]
     assert rec["dir"] in ("alcista", "bajista") and abs(rec["tp"] - rec["entry"]) == 2 * abs(rec["entry"] - rec["sl"])
-    assert "PLAN 1:2 calculado" in seen["ctx"]
+    assert not seen  # Los campos del aviso no dependen del texto de la IA.
     body = pushed[0][1]                                    # la IA omitió el análisis: se usa el resumen por reglas
-    assert "XAUUSD" in body and runmod.px(rec["sl"]) in body and runmod.px(rec["tp"]) in body
+    assert "XAUUSD" in body and "SL " not in body and "TP " not in body
     rec["bar_ts"] = rec["ts"] - 900
     d = 1 if rec["dir"] == "alcista" else -1
     px = rec["tp"] + d * 0.1                               # el precio alcanza el TP
@@ -731,7 +731,7 @@ def test_digest_includes_positioning_and_tags(monkeypatch):
     seen = {}
     monkeypatch.setattr(runmod.llm, "digest", lambda st, c: seen.setdefault("c", c) and "ok")
     runmod.digest_job(ctx)
-    c = seen["c"]
+    c = runmod.digest_context(ctx, "Londres")
     assert "CONTEXTO DE POSICIONAMIENTO" in c and "RÉGIMEN risk-off" in c and "COT (informe al 2026-11-03" in c
     assert "XAUUSD: neto +30.0% del OI · p100" in c and "funding +0.040%/8h · OI $9.0B (+3.1% 24h)" in c
     rec = ctx.score["open"][0]
