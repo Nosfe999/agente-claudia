@@ -41,6 +41,7 @@ def series(kind, now, n=80, sec=3600):
 
 @pytest.fixture
 def ctx(monkeypatch):
+    monkeypatch.setattr(config, "DXY_RSI_ALERT", 1)
     c = runmod.Ctx()
     c.closed = False
     c.market, c.alerts, c.st["dxy_zone"] = {}, [], ""

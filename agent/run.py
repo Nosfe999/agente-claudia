@@ -1,13 +1,16 @@
 """Un ciclo del agente (lo ejecuta GitHub Actions cada ~5 min). Estado y resultados en DATA_DIR (JSON)."""
+from collections import Counter
 import json
 import logging
 import os
+import re
 import sys
 import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import config, llm, notify, positioning, scorecard, sessions, signals, sources, structure
+from .claims import verify_price_claim
+from . import decision, delivery, evaluation, config, llm, notify, positioning, scorecard, sessions, signals, sources, structure
 
 log = logging.getLogger("run")
 EMOJI = {"alcista": "🟢", "bajista": "🔴", "neutral": "⚪"}
@@ -69,6 +72,7 @@ class Ctx:
         self.alerts = load("alerts.json", [])
         self.market = load("market.json", {})
         self.score = scorecard.migrate(load("scorecard.json", {}))
+        self.bias_book = load("bias_evaluation.json", {})
         self.pushes = 0
         self.fallback_pushes = 0
         self.llm_state = "ok"
@@ -86,19 +90,28 @@ class Ctx:
 
     def emit(self, asset, kind, direction, severity, title, body="", link="", source="", by="reglas",
              ts=None, dated=True, fresh=True, push_eligible=True, evidence=None):
+        if kind == "noticia":
+            symbols = (asset or "").split(",")
+            if not all(s in config.ASSETS or s == "MACRO" for s in symbols):
+                log.warning("Noticia omitida por activo ambiguo: %r", asset)
+                return False
         pushed = False
         # push inmediato solo si el hecho es reciente (<= NEWS_PUSH_MAX_AGE_MIN, fecha real del feed y la IA no lo ve como viejo)
         recent = (kind != "noticia" or (dated and fresh and ts is not None
                   and 0 <= self.now - ts <= config.NEWS_PUSH_MAX_AGE_MIN * 60))
-        news_push = (kind == "noticia" and push_eligible and recent and config.NEWS_PUSH and severity >= config.NEWS_PUSH_MIN_SEV
+        verified = bool(evidence and evidence.get("document_sha256") and evidence.get("claim_status") == "confirmada")
+        news_push = (kind == "noticia" and verified and push_eligible and recent and config.NEWS_PUSH and severity >= config.NEWS_PUSH_MIN_SEV
                      and not (by == "reglas-ia" and self.fallback_pushes >= config.MAX_FALLBACK_PUSH))
         if news_push:  # excepción: noticia de alto impacto => push inmediato, a cualquier hora (incluso con el mercado cerrado)
-            pushed = notify.push(f"{EMOJI.get(direction, '⚪')} {asset} {direction} · {severity}/5"[:120], body or title,
-                                 priority=severity, tags=[TAG.get(direction, "warning")], click=link)
+            age = int((self.now-ts)/60) if ts else 0
+            timing = f"hace {age} min · " if age >= 15 else ""
+            pushed = notify.push(f"{asset} · {timing}{title}"[:120], f"{asset} · {body or title}",
+                                 priority=severity, tags=[TAG.get(direction, "warning")], click=link,
+                                 reservation=(evidence or {}).get("event_id"))
             self.pushes += pushed
             if by == "reglas-ia":
                 self.fallback_pushes += 1
-        elif config.DIGEST_ONLY or (kind == "noticia" and (not push_eligible or evidence)):
+        elif config.DIGEST_ONLY or kind == "noticia":
             pass  # modo resumen: la alerta solo se guarda; el aviso va en el resumen de la killzone
         elif severity >= config.MIN_SEVERITY and self._muted(asset):
             self.muted += 1
@@ -116,7 +129,7 @@ class Ctx:
         self.alerts.insert(0, {"ts": int(self.now), "asset": asset, "kind": kind, "direction": direction,
                                "severity": severity, "title": title, "body": body, "link": link,
                                "source": source, "pushed": int(pushed), "by": by,
-                               **({"published_ts": ts if dated else 0, "evidence_verified": push_eligible}
+                               **({"published_ts": ts if dated else 0, "evidence_verified": bool(evidence and evidence.get("document_sha256"))}
                                   if kind == "noticia" and ts is not None else {}),
                                **(evidence or {})})
         return pushed
@@ -163,7 +176,7 @@ def price_job(ctx):
 
 
 def verified_news_job(ctx, items):
-    from . import verified_news
+    from . import verified_news, issuer_release
 
     accepted = ctx.st.setdefault("verified_pushes", {})
     checked = set()
@@ -171,36 +184,74 @@ def verified_news_job(ctx, items):
     max_age = min(120, config.NEWS_PUSH_MAX_AGE_MIN) * 60
     for item in items:
         for report in item.get("reports", []):
-            url = verified_news.candidate_report(report, ctx.now, max_age)
+            url = verified_news.candidate_report(report, ctx.now, 86400)
+            verifier = verified_news.verify_rate_change
+            if not url:
+                url = issuer_release.candidate(report, ctx.now, 86400)
+                verifier = issuer_release.verify
             if not url:
                 continue
-            if url in accepted:
-                matched.add(item["id"])
-                continue
             if url in checked:
+                if url in accepted:
+                    matched.add(item["id"])
                 continue
             checked.add(url)
-            event = verified_news.verify_rate_change(url, report)
+            if url + "|expired" in ctx.st.get("urgent_audit", {}):
+                matched.add(item["id"])
+                continue
+            first = ctx.st.setdefault("news_first_seen", {}).setdefault(url, int(ctx.clock()))
+            event = verifier(url, report)
             if not event:
                 continue
             matched.add(item["id"])
+            source = event.get("source", "Federal Reserve")
+            symbols = event.get("symbols", list(config.ASSETS))
+            old = next((a for a in ctx.alerts if a.get("link") == url and a.get("pushed")
+                        and a.get("document_sha256")), {})
+            if url in accepted and (not old or (old["title"], old.get("actual")) == (event["title"], event.get("actual"))):
+                continue
             published = datetime.fromtimestamp(event["published_ts"], ZoneInfo(config.LOCAL_TZ))
             detected = ctx.clock()
-            if not 0 <= detected - event["published_ts"] <= max_age:
+            if detected < event["published_ts"]:
                 continue
-            body = (f"{event['title']} · Fed · {published:%d/%m %H:%M %Z}\n"
-                    f"Impacto posible: {event['impact']}")
-            evidence = {"document_sha256": event["sha256"], "verified_ts": int(detected)}
-            ctx.alerts = [a for a in ctx.alerts if not (
-                a.get("kind") == "noticia" and a.get("link") == url and a.get("document_sha256")
-            )]
+            if detected - event["published_ts"] > max_age:
+                missed = ctx.st.setdefault("urgent_audit", {})
+                missed.setdefault(url + "|expired", {"published_ts":event["published_ts"], "detected_ts":first,
+                                  "verified_ts":int(detected), "reason":"fuera de ventana"})
+                continue
+            age = int((detected - event["published_ts"]) / 60)
+            late = f"Hace {age} min · " if age >= 15 else ""
+            changes = []
+            for symbol, snap in ctx.market.get("snapshots", {}).items():
+                obs = snap.get("news_market", {})
+                end = obs.get("bar_end", 0)
+                if (symbol in symbols and snap.get("asset",symbol) == symbol and obs.get("status") == "observed"
+                        and event["published_ts"] <= end - 900 and 0 <= detected-end <= 1800):
+                    changes.append(f"{symbol} {obs['return_15m_pct']:+.2f}% 15 min hasta {decision.local(end)}")
+            price = "; ".join(changes) or "sin precios fiables posteriores"
+            update = f"Rectificación del aviso {decision.local(old['ts'])}. " if old else ""
+            body = (f"{late}{update}{event['title']} · confirmada por {source} · {published:%d/%m %H:%M} PY\n"
+                    f"Dato: {event.get('actual') or 's/d'} · consenso s/d · revisión previa s/d.\n"
+                    f"Precio: {price}. Causalidad sin verificar.\n{event.get('scenarios') or verified_news.scenarios(event)}")
+            event_id = url + "|" + event["title"] + "|" + str(event.get("actual")) + "|" + str(old.get("ntfy_accepted_ts", 0))
+            ledger = ctx.st.setdefault("urgent_audit", {})
+            audit = ledger.setdefault(event_id, {"published_ts":event["published_ts"], "detected_ts":first})
+            evidence = {"document_sha256": event["sha256"], "verified_ts": int(detected),
+                        "first_detected_ts":first, "android_received_ts":None, "claim_status":"confirmada",
+                        "event_id":event_id, "supersedes":old.get("event_id"), "original_url":url, "actual":event.get("actual")}
+            if config.NEWS_PUSH and config.NTFY_TOPIC and not delivery.reserve(event_id):
+                audit["reservation_exists"] = True
+                continue
+            ctx.alerts = [a for a in ctx.alerts if not (a.get("event_id") == event_id and not a.get("pushed"))]
             pushed = ctx.emit(
-                ",".join(config.ASSETS), "noticia", "neutral", 5, event["title"], body,
-                url, "Federal Reserve", by="documento oficial", ts=event["published_ts"],
+                ",".join(symbols), "noticia", "neutral", 5, event["title"], body,
+                url, source, by="documento oficial", ts=event["published_ts"],
                 evidence=evidence,
             )
             if pushed:
                 accepted_at = int(ctx.clock())
+                audit.update(verified_ts=int(detected), ntfy_accepted_ts=accepted_at, android_received_ts=None)
+                audit["latency"] = accepted_at - event["published_ts"]
                 accepted[url] = accepted_at
                 ctx.alerts[0].update(ntfy_accepted_ts=accepted_at,
                                      publication_to_ntfy_s=accepted_at - event["published_ts"])
@@ -273,15 +324,17 @@ def news_job(ctx):
     for i in new:  # solo marcamos tras clasificar (si falla todo, reintenta)
         ctx.st["seen"][i["id"]] = ctx.now
     for r in results:
-        sev = max(1, r["severity"] - (1 if r["confidence"] < 0.5 else 0))
+        sev = r["severity"]
         it = r["item"]
         # Experimental gate: unverified breaking candidates remain in review only.
-        if it.get("breaking", {}).get("candidate") and not it.get("verification", {}).get("alert_allowed"):
-            continue
-        body = f"Hipótesis editorial: {r['reason']}\nConfianza {int(r['confidence'] * 100)}% · {it['title']} ({it['source']})"
+        # Unconfirmed breaking candidates are retained in breaking_review and in the app.
+        from .claims import classify
+        claim = classify(it)
+        claim["price_observation"] = verify_price_claim(it, ctx.market.get("snapshots", {}))
+        body = f"{claim['claim_status']} · Hipótesis editorial: {r['reason']}\nFuente: {it['title']} ({it['source']})"
         ctx.emit(",".join(r["assets"]), "noticia", r["direction"], sev, it["title"], body, it["link"],
                  it["source"], by=by, ts=it["ts"], dated=it.get("dated", False), fresh=r.get("fresh", True),
-                 push_eligible=it.get("verification", {}).get("alert_allowed") is True)
+                 push_eligible=False, evidence=claim)
 
 
 def calendar_job(ctx):
@@ -365,8 +418,6 @@ def dxy_zone(rsi_now, prev, hi, lo, margin=5):
 
 def dxy_rsi_job(ctx):
     """Aviso push cuando el RSI(14) del DXY entra en sobrecompra/sobreventa. Fuente auxiliar: nunca lanza."""
-    if not config.DXY_RSI_ALERT:
-        return
     tf = config.DXY_RSI_TF if config.DXY_RSI_TF in DXY_TF else "1h"
     rng, itv, sec, rs = DXY_TF[tf]
     err = ctx.market.setdefault("pos_err", {})
@@ -389,7 +440,7 @@ def dxy_rsi_job(ctx):
     if zone == prev:
         return
     ctx.st["dxy_zone"] = zone
-    if not zone or ctx.closed:
+    if not zone or ctx.closed or not config.DXY_RSI_ALERT:
         return
     ob = zone == "ob"
     title = f"DXY RSI14 {val:g} ({tf}): {'SOBRECOMPRA' if ob else 'SOBREVENTA'}"
@@ -398,7 +449,7 @@ def dxy_rsi_job(ctx):
             + ("Posible agotamiento del dólar: ojo a rebote en XAUUSD/EURUSD." if ob
                else "Posible rebote del dólar: ojo a presión en XAUUSD/EURUSD.")
             + " Es contexto, no señal de entrada.")
-    pushed = notify.push(title, body, priority=4, tags=["warning"])
+    pushed = notify.push(title, body, priority=2, tags=["warning"])
     ctx.pushes += pushed
     ctx.alerts.insert(0, {"ts": int(ctx.now), "asset": "DXY", "kind": "señal", "direction": "neutral",
                           "severity": 3, "title": title, "body": body, "link": "", "source": "RSI14",
@@ -568,7 +619,13 @@ def fallback_digest(ctx):
         L.append("• Sin noticias relevantes")
     L.append("ANÁLISIS (sin IA)")
     plans = digest_plans(ctx)
-    for a, s in ctx.market.get("snapshots", {}).items():
+    snapshots = ctx.market.get("snapshots", {})
+    for a in config.ASSETS:
+        s = snapshots.get(a)
+        if not s or s["stale"]:
+            reason = "datos desactualizados" if s else "sin datos"
+            L.append(f"⚪ {a} neutral · {reason} · sin plan")
+            continue
         st = ctx.market.get("structure", {}).get(a)
         px = s["price"]
         label, d = digest_bias(ctx, a)
@@ -626,7 +683,7 @@ def digest_plans(ctx):
     """{activo: plan + sesgo} para los sesgos direccionales con datos al día. Es lo que se envía y se mide."""
     out = {}
     for a, s in ctx.market.get("snapshots", {}).items():
-        if s["stale"]:
+        if a not in config.ASSETS or s.get("asset", a) != a or s["stale"]:
             continue
         label, d = digest_bias(ctx, a)
         pl = scorecard.plan(d, s["price"], s["atr15"], levels_for(ctx, a))
@@ -635,12 +692,29 @@ def digest_plans(ctx):
     return out
 
 
-def ensure_plans(text, plans):
-    """Garantiza que cada plan aparezca con sus cifras exactas aunque la IA lo omita o lo altere."""
-    miss = [a for a, p in plans.items() if px(p["sl"]) not in text or px(p["tp"]) not in text or px(p["entry"]) not in text]
-    if not miss:
-        return text
-    return text + "\nPLAN 1:2\n" + "\n".join(f"{EMOJI[plans[a]['dir']]} {a} {plans[a]['dir']}: {plan_line(plans[a])}" for a in miss)
+def valid_digest_analysis(text, expected, plans):
+    """Valida símbolos, sesgos y planes dentro del bloque de cada activo."""
+    section = re.search(
+        r"^\s*\**ANÁLISIS\**[ \t]*\n(.*?)(?=^[ \t]*(?:⚠️[ \t]*)?\**(?:CONTEXTO|AGENDA)\**[ \t]*$|\Z)",
+        text, re.MULTILINE | re.DOTALL,
+    )
+    if not section:
+        return False
+    blocks = re.split(r"(?m)(?=^[ \t]*[🟢🔴⚪])", section[1])
+    seen = set()
+    for block in filter(str.strip, blocks):
+        match = re.match(r"[ \t]*([🟢🔴⚪])\s+(\w+)\s+(alcista|bajista|neutral)\s*·", block)
+        if not match:
+            return False
+        icon, asset, direction = match.groups()
+        if asset in seen or expected.get(asset) != direction or EMOJI[direction] != icon:
+            return False
+        plan = plans.get(asset)
+        details = re.findall(r"entrada[^\n]*", block, re.IGNORECASE)
+        if details != ([plan_line(plan)] if plan else []):
+            return False
+        seen.add(asset)
+    return seen == set(expected)
 
 
 def _day(ts):
@@ -705,30 +779,35 @@ def digest_job(ctx, fast=False):
     if not fast:
         structure_job(ctx)
     plans = digest_plans(ctx)
-    if fast:
-        text, by = fallback_digest(ctx), "reglas"
-    else:
-        try:
-            text, by = ensure_plans(llm.digest(ctx.st, digest_context(ctx, header, plans)), plans), "ia"
-        except llm.LLMUnavailable:
-            text, by = fallback_digest(ctx), "reglas"
-    extra = score_lines(ctx)
-    text = text + ("\n" + extra if extra else "")
+    report = decision.build(ctx.market, ctx.alerts, ctx.st.get("decision", {}), window.session,
+                            ctx.now, ctx.st["last"].get("noticias_fetch", 0))
+    text, by = report["text"], "reglas"
     generated = ctx.clock()
     ctx.st.setdefault("digest_attempts", {})[window.key] = int(generated)
     deadline = window.reference.timestamp()
     if generated >= deadline:
         log.warning("Resumen %s venció antes de enviarse", window.key)
         return
-    pushed = notify.push(header, text, priority=4, tags=["newspaper"])
+    if config.NTFY_TOPIC and not delivery.reserve(window.key):
+        ctx.st.setdefault("reserved_sessions", {})[window.key] = int(generated)
+        return
+    lead = next((r["symbol"] for r in report["rows"] if r["priority"]), None)
+    if lead:
+        header = lead + " · " + header
+    pushed = notify.push(header, text, priority=4, tags=["newspaper"], reservation=window.key)
     accepted = ctx.clock() if pushed else None
     if not pushed and config.NTFY_TOPIC:
         raise RuntimeError("ntfy no aceptó el resumen")  # sin marcar: reintenta en el próximo ciclo
+    if pushed:
+        ctx.st["decision"] = report
+        evaluation.record(ctx.bias_book, report, ctx.market, window, accepted)
     ctx.st["last_digest"] = window.key
     ctx.pushes += pushed
     ctx.alerts.insert(0, {"ts": int(ctx.now), "asset": "MACRO", "kind": "briefing", "direction": "neutral",
                           "severity": 1, "title": header, "body": text, "link": "",
                           "source": "IA" if by == "ia" else "reglas", "pushed": int(pushed), "by": by,
+                          "study_start": int(window.start.timestamp()), "study_end": int(window.end.timestamp()),
+                          "decision": report, "android_received_ts": None,
                           "session_key": window.key, "generated_ts": int(generated),
                           "deadline_ts": int(deadline), "ntfy_accepted_ts": int(accepted) if accepted else None,
                           "on_time": accepted < deadline if accepted else False})
@@ -755,7 +834,8 @@ def audit_digest_windows(ctx):
             status = "attempted_without_acceptance"
         else:
             status = "no_recorded_attempt"
-        history[window.key] = {"deadline_ts": int(deadline), "status": status,
+        copies = sum(bool(a.get("ntfy_accepted_ts")) for a in ctx.alerts if a.get("session_key") == window.key)
+        history[window.key] = {"duplicate_acceptances":max(0,copies-1),"deadline_ts": int(deadline), "status": status,
                                "ntfy_accepted_ts": accepted}
         if status != "on_time":
             log.warning("Resumen %s: %s", window.key, status)
@@ -772,16 +852,22 @@ def briefing_job(ctx):
     due = loc.weekday() < 5 and (loc.hour, loc.minute) >= (config.BRIEFING_HOUR, 30) and loc.hour < config.BRIEFING_HOUR + 3
     if not due or ctx.st.get("last_briefing") == today:
         return
-    try:
-        text = llm.briefing(ctx.st, context_text(ctx))
-    except llm.LLMUnavailable as e:  # sin IA no es un fallo del agente: se reintenta en el próximo ciclo
-        log.warning("Briefing pendiente, ninguna IA disponible: %s", e)
+    report = decision.build(ctx.market, ctx.alerts, ctx.st.get("decision", {}), sessions.SESSIONS[2],
+                            ctx.now, ctx.st["last"].get("noticias_fetch", 0))
+    title = report["text"].split(" · ")[0] + " · Briefing de la mañana"
+    key = "morning:" + today
+    if config.NTFY_TOPIC and not delivery.reserve(key):
+        return
+    pushed = notify.push(title, report["text"], priority=3, tags=["newspaper"], reservation=key)
+    if not pushed:
         return
     ctx.st["last_briefing"] = today
+    ctx.st["decision"] = report
+    ctx.pushes += 1
     ctx.alerts.insert(0, {"ts": int(ctx.now), "asset": "MACRO", "kind": "briefing", "direction": "neutral",
-                          "severity": 1, "title": "Briefing de la mañana", "body": text, "link": "",
-                          "source": "IA", "pushed": 1, "by": "ia"})
-    notify.push("🗞️ Briefing de mercado", text, priority=3, tags=["newspaper"])
+                          "severity": 1, "title": title, "body": report["text"], "link": "",
+                          "source": "reglas", "pushed": 1, "by": "reglas", "decision":report,
+                          "ntfy_accepted_ts":int(ctx.clock()), "android_received_ts":None})
 
 
 # ---------------- principal ----------------
@@ -794,11 +880,10 @@ def main():
     job(ctx, "precios", lambda: price_job(ctx))
     window = sessions.due_window(ctx.clock())
     if window:
-        fast = window.reference.timestamp() - ctx.clock() < 180
-        job(ctx, "resumen", lambda: digest_job(ctx, fast=fast))
+        job(ctx, "resumen", lambda: digest_job(ctx, fast=window.reference.timestamp()-ctx.clock() < 180))
+    job(ctx, "noticias", lambda: news_job(ctx))
     job(ctx, "calendario", lambda: calendar_job(ctx))
     job(ctx, "documentos", lambda: documentary_job(ctx))
-    job(ctx, "noticias", lambda: news_job(ctx))
     job(ctx, "sentimiento", lambda: fear_greed_job(ctx))
     job(ctx, "posicionamiento", lambda: positioning_job(ctx))
     dxy_rsi_job(ctx)
@@ -820,6 +905,8 @@ def main():
     ctx.score["periods"] = scorecard.periods(ctx.score["days"], _day(ctx.now))
     ctx.score["rr"], ctx.score["break_even"] = scorecard.RR, scorecard.BREAK_EVEN
     ctx.score["updated"] = int(ctx.now)
+    evaluation.observe(ctx.bias_book, ctx.market, ctx.now)
+    save("bias_evaluation.json", ctx.bias_book)
     save("scorecard.json", ctx.score)
     save("alerts.json", ctx.alerts)
     save("market.json", ctx.market)
@@ -830,6 +917,9 @@ def main():
         "model": config.GEMINI_MODEL or ctx.st.get("model", ""),
         "ia_configured": llm.configured(), "gemini_configured": llm.configured(),  # gemini_configured: compat. app
         "ntfy_configured": bool(config.NTFY_TOPIC),
+        "delivery": delivery.metrics(ctx.st.get("digest_windows", {}), ctx.st.get("urgent_audit", {})),
+        "bias_outcomes": dict(Counter(r.get("outcome","abierto") for r in ctx.bias_book.values() if r["version"] == decision.VERSION)),
+        "claim_counts_recent": dict(Counter(a.get("claim_status","sin verificar") for a in ctx.alerts if a["kind"] == "noticia")),
         "pushes": ctx.pushes, "digest_windows": ctx.st.get("digest_windows", {}),
         "market_closed": ctx.closed, "reopen_ts": ctx.reopen_ts, "muted": ctx.muted,
         "btc_push": bool(config.WEEKEND_BTC_PUSH), "digest_only": bool(config.DIGEST_ONLY),

@@ -240,18 +240,18 @@ def test_weekend_window_and_mute(monkeypatch):
     monkeypatch.setattr(runmod.notify, "push", lambda *a, **k: pushed.append(a[0]) or True)
     ctx = runmod.Ctx()
     ctx.closed, ctx.reopen_ts = True, 1
-    ctx.emit("XAUUSD", "noticia", "bajista", 4, "t", by="ia")
-    ctx.emit("NASDAQ,SP500", "noticia", "bajista", 4, "t", by="ia")
-    ctx.emit("MACRO", "noticia", "bajista", 4, "t", by="ia")
+    ctx.emit("XAUUSD", "señal", "bajista", 4, "t", by="ia")
+    ctx.emit("NASDAQ,SP500", "señal", "bajista", 4, "t", by="ia")
+    ctx.emit("MACRO", "señal", "bajista", 4, "t", by="ia")
     assert pushed == [] and ctx.muted == 3
     assert [a["pushed"] for a in ctx.alerts[:3]] == [0, 0, 0]  # igual queda guardada en la app
-    ctx.emit("BTC", "noticia", "bajista", 4, "t", by="ia")
+    ctx.emit("BTC", "señal", "bajista", 4, "t", by="ia")
     assert len(pushed) == 1 and ctx.muted == 3
     monkeypatch.setattr(config, "WEEKEND_BTC_PUSH", 0)
-    ctx.emit("BTC", "noticia", "bajista", 4, "t", by="ia")
+    ctx.emit("BTC", "señal", "bajista", 4, "t", by="ia")
     assert len(pushed) == 1 and ctx.muted == 4
     ctx.closed = False
-    ctx.emit("XAUUSD", "noticia", "bajista", 4, "t", by="ia")
+    ctx.emit("XAUUSD", "señal", "bajista", 4, "t", by="ia")
     assert len(pushed) == 2
 
 
@@ -367,7 +367,7 @@ def test_digest_fallback_when_ia_down(monkeypatch):
     assert pushed == []  # aún no empieza la ventana de envío
     ctx.now = _ts_ny(2026, 11, 11, 7, 45)
     runmod.digest_job(ctx)
-    assert len(pushed) == 1 and "sin IA" in pushed[0][1] and pushed[0][0].startswith("🇺🇸 Nueva York (09:00–13:00)")
+    assert len(pushed) == 1 and "Sin prioridad operativa" in pushed[0][1] and pushed[0][0].startswith("🇺🇸 Nueva York (09:00–13:00)")
 
 
 def test_digest_only_mutes_individual_alerts(monkeypatch):
@@ -382,25 +382,25 @@ def test_digest_only_mutes_individual_alerts(monkeypatch):
 def test_digest_only_news_push_exception(monkeypatch):
     ctx, pushed = _digest_ctx(monkeypatch, time.time())
     ctx.closed = False
-    ctx.emit("NASDAQ,SP500", "noticia", "bajista", 5, "Nvidia CEO", "motivo", by="ia", ts=ctx.now - 600)
+    ctx.emit("NASDAQ,SP500", "noticia", "bajista", 5, "Nvidia CEO", "motivo", evidence={"document_sha256":"test", "claim_status":"confirmada"}, ts=ctx.now - 600)
     assert len(pushed) == 1 and ctx.alerts[0]["pushed"] == 1
-    ctx.emit("NASDAQ", "noticia", "bajista", 3, "menor", "m", by="ia")           # bajo el umbral
+    ctx.emit("NASDAQ", "noticia", "bajista", 3, "menor", "m", evidence={"document_sha256":"test", "claim_status":"confirmada"})           # bajo el umbral
     ctx.emit("NASDAQ", "señal", "bajista", 5, "señal", "m", by="reglas")          # no es noticia
     assert len(pushed) == 1
     ctx.closed = True                                                              # mercado cerrado: también avisa
-    ctx.emit("NASDAQ", "noticia", "bajista", 5, "cerrado", "m", by="ia", ts=ctx.now - 600)
+    ctx.emit("NASDAQ", "noticia", "bajista", 5, "cerrado", "m", evidence={"document_sha256":"test", "claim_status":"confirmada"}, ts=ctx.now - 600)
     assert len(pushed) == 2
 
 
 def test_news_push_only_if_happened_within_2h(monkeypatch):
     ctx, pushed = _digest_ctx(monkeypatch, time.time())
     ctx.closed = False
-    ctx.emit("BTC", "noticia", "bajista", 5, "vieja", "m", by="ia", ts=ctx.now - 3 * 3600)               # publicada hace 3 h
-    ctx.emit("BTC", "noticia", "bajista", 5, "sin fecha", "m", by="ia", ts=ctx.now, dated=False)         # fecha ficticia
-    ctx.emit("BTC", "noticia", "bajista", 5, "pasó en la mañana", "m", by="ia", ts=ctx.now - 300, fresh=False)  # IA: hecho anterior
-    ctx.emit("BTC", "noticia", "bajista", 5, "sin ts", "m", by="ia")
+    ctx.emit("BTC", "noticia", "bajista", 5, "vieja", "m", evidence={"document_sha256":"test", "claim_status":"confirmada"}, ts=ctx.now - 3 * 3600)               # publicada hace 3 h
+    ctx.emit("BTC", "noticia", "bajista", 5, "sin fecha", "m", evidence={"document_sha256":"test", "claim_status":"confirmada"}, ts=ctx.now, dated=False)         # fecha ficticia
+    ctx.emit("BTC", "noticia", "bajista", 5, "pasó en la mañana", "m", evidence={"document_sha256":"test", "claim_status":"confirmada"}, ts=ctx.now - 300, fresh=False)  # IA: hecho anterior
+    ctx.emit("BTC", "noticia", "bajista", 5, "sin ts", "m", evidence={"document_sha256":"test", "claim_status":"confirmada"})
     assert pushed == [] and all(a["pushed"] == 0 for a in ctx.alerts[:4])                                    # se guardan, sin push
-    ctx.emit("BTC", "noticia", "bajista", 5, "fresca", "m", by="ia", ts=ctx.now - 90 * 60)
+    ctx.emit("BTC", "noticia", "bajista", 5, "fresca", "m", evidence={"document_sha256":"test", "claim_status":"confirmada"}, ts=ctx.now - 90 * 60)
     assert len(pushed) == 1
 
 
@@ -560,9 +560,9 @@ def test_digest_plan_text_records_and_job_resolves(monkeypatch):
     assert len(op) == 1 and op[0]["asset"] == "XAUUSD" and op[0]["slot"] == "Londres" and op[0]["hz"] == 3.75
     rec = op[0]
     assert rec["dir"] in ("alcista", "bajista") and abs(rec["tp"] - rec["entry"]) == 2 * abs(rec["entry"] - rec["sl"])
-    assert "PLAN 1:2 calculado" in seen["ctx"]
-    body = pushed[0][1]                                    # la IA omitió el plan: se añade exacto
-    assert "PLAN 1:2" in body and runmod.px(rec["sl"]) in body and runmod.px(rec["tp"]) in body
+    assert not seen  # Los campos del aviso no dependen del texto de la IA.
+    body = pushed[0][1]                                    # la IA omitió el análisis: se usa el resumen por reglas
+    assert "XAUUSD" in body and "SL " not in body and "TP " not in body
     rec["bar_ts"] = rec["ts"] - 900
     d = 1 if rec["dir"] == "alcista" else -1
     px = rec["tp"] + d * 0.1                               # el precio alcanza el TP
@@ -579,11 +579,16 @@ def test_digest_plan_text_records_and_job_resolves(monkeypatch):
     assert "RESULTADO Londres: XAUUSD ✅TP" in line and "hoy 1/1 (100%)" in line and "año 1/1" in line
 
 
-def test_ensure_plans_keeps_ai_text_when_complete():
-    pl = {"XAUUSD": {"entry": 100.0, "sl": 98.0, "tp": 104.0, "rr": 2.0, "dir": "alcista"}}
-    txt = "🟢 XAUUSD alcista\n entrada 100.00 · SL 98.00 · TP 104.00 (1:2)"
-    assert runmod.ensure_plans(txt, pl) == txt
-    assert "PLAN 1:2" in runmod.ensure_plans("🟢 XAUUSD alcista", pl)
+def test_digest_analysis_requires_named_assets_and_plans_in_their_own_blocks():
+    plans = {"XAUUSD": {"entry": 100.0, "sl": 98.0, "tp": 104.0, "rr": 2.0, "dir": "alcista"}}
+    expected = {"XAUUSD": "alcista", "BTC": "neutral"}
+    line = "entrada 100.00 · SL 98.00 · TP 104.00 (1:2)"
+    text = f"**ANÁLISIS**\n🟢 XAUUSD alcista · técnica\n {line}\n⚪ BTC neutral · técnica\n\n**CONTEXTO**\nVIX"
+    assert runmod.valid_digest_analysis(text, expected, plans)
+    assert not runmod.valid_digest_analysis(text.replace("XAUUSD ", ""), expected, plans)
+    assert not runmod.valid_digest_analysis(text.replace("BTC", "XAUUSD"), expected, plans)
+    assert not runmod.valid_digest_analysis(text.replace(line, "") + f"\n{line}", expected, plans)
+    assert not runmod.valid_digest_analysis(text.replace("SL 98.00", "SL 97.00"), expected, plans)
 
 
 # ---------------- posicionamiento (COT, funding, DXY/10Y/VIX) ----------------
@@ -726,7 +731,7 @@ def test_digest_includes_positioning_and_tags(monkeypatch):
     seen = {}
     monkeypatch.setattr(runmod.llm, "digest", lambda st, c: seen.setdefault("c", c) and "ok")
     runmod.digest_job(ctx)
-    c = seen["c"]
+    c = runmod.digest_context(ctx, "Londres")
     assert "CONTEXTO DE POSICIONAMIENTO" in c and "RÉGIMEN risk-off" in c and "COT (informe al 2026-11-03" in c
     assert "XAUUSD: neto +30.0% del OI · p100" in c and "funding +0.040%/8h · OI $9.0B (+3.1% 24h)" in c
     rec = ctx.score["open"][0]
