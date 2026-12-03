@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Claudia · Laboratorio BTC</title>
+<style>
+:root{color-scheme:dark;font:16px/1.5 system-ui;background:#111b22;color:#edf4f4}body{max-width:42rem;margin:auto;padding:1.3rem}h1{line-height:1.15}button{padding:.7rem 1rem;background:#9be2d0;border:0;border-radius:.4rem;color:#12332f;font:inherit}li{margin:.8rem 0;padding:.7rem;background:#1d2d36;border-radius:.4rem}ul{list-style:none;padding:0}small{color:#b7cbd0}
+</style>
+<main><small>CLAUDIA / EXPERIMENTO</small><h1>Impulsos de BTC/USD</h1>
+<p>Observación en Londres y Nueva York con velas cerradas de cinco minutos de Kraken spot. Horas de Paraguay.</p>
+<button id="refresh">Consultar mercado</button><p role="status" id="status">El análisis se ejecuta al consultar.</p>
+<ul id="events"></ul>
+<details><summary>Reglas de esta prueba</summary><p>Londres observa de 08:00 a 11:00 local y toma el rango desde las 09:00 de Tokio hasta la apertura de Londres. Nueva York observa de 08:30 a 11:00 local y toma el rango desde las 08:00 de Londres. Se incluyen fines de semana como ventanas horarias de BTC.</p>
+<p>Reversión: barrido y cierre dentro del rango. La confirmación exige superar al cierre el último pivote opuesto visible antes del barrido (un extremo con una vela a cada lado). Un cierre más allá del extremo barrido invalida la observación.</p>
+<p>Continuación: primer cierre fuera del rango con volumen de al menos 1,5 veces la media de las 20 velas anteriores. Una vela posterior que toca el nivel y cierra fuera confirma el retest. Un cierre de vuelta al nivel o dentro anula la ruptura. Cada observación vence al terminar su ventana. El umbral y las reglas son experimentales.</p></details></main>
+<script>
+"use strict";
+const clocks = Object.fromEntries(["Europe/London","America/New_York"].map(zone =>
+  [zone, new Intl.DateTimeFormat("en-GB",{timeZone:zone,hour:"2-digit",minute:"2-digit",hourCycle:"h23"})]));
+const paraguay = new Intl.DateTimeFormat("es-PY",{timeZone:"America/Asuncion",day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+function candles(payload, now) {
+  if (payload.error?.length) throw Error("Kraken devolvió un error.");
+  const rows = payload.result?.XXBTZUSD;
+  if (!Array.isArray(rows) || rows.length < 22) throw Error("Historial insuficiente.");
+  const bars = rows.slice(0,-1).map(row => {
+    const [t,o,h,l,c,v] = [0,1,2,3,4,6].map(i => Number.parseFloat(row[i]));
+    if (![t,o,h,l,c,v].every(Number.isFinite) || t%300 || l<=0 || l>Math.min(o,c) || h<Math.max(o,c) || v<0)
+      throw Error("Vela inválida.");
+    return {t,h,l,c,v};
+  });
+  if (bars.some((b,i)=>i && b.t-bars[i-1].t!==300)) throw Error("Historial discontinuo.");
+  const age = now-bars.at(-1).t-300;
+  if (age<0 || age>600) throw Error("Último cierre desactualizado. Revisá la hora y volvé a consultar.");
+  return bars;
+}
+function pivot(bars,i,side) {
+  const key = side===1?"h":"l";
+  for(let j=i-2;j>=1;j--) {
+    const value=bars[j][key]*side;
+    if(value>bars[j-1][key]*side && value>bars[j+1][key]*side) return bars[j][key];
+  }
+  return null;
+}
+function scan(bars) {
+  const events=[];
+  let day, londonStart, range, pending=[];
+  for(const [i,b] of bars.entries()) {
+    const date=new Date(b.t*1000), midnight=Math.floor(b.t/86400)*86400;
+    if(day!==midnight){day=midnight;londonStart=null;range=null;pending=[];}
+    const london=clocks["Europe/London"].format(date), ny=clocks["America/New_York"].format(date);
+    let start,name;
+    if(london==="08:00"){londonStart=b.t;start=day;name="Londres";}
+    if(ny==="08:30"){start=londonStart;name="Nueva York";}
+    if(name){
+      range=null;pending=[];
+      if(start!=null && bars[0].t<=start){
+        const prior=bars.slice(i-(b.t-start)/300,i);
+        if(prior.length) range={name,hi:Math.max(...prior.map(x=>x.h)),lo:Math.min(...prior.map(x=>x.l))};
+      }
+    }
+    if(!range || (range.name==="Londres"?london:ny)>="11:00"){range=null;continue;}
+    const {hi,lo}=range;
+    function record(p,state){
+      events.push({time:b.t+300,session:range.name,side:p.side,kind:p.kind,state,level:p.level,confirm:p.confirm,invalid:p.invalid,ratio:p.ratio});
+    }
+    pending=pending.filter(p=>{
+      const sign=p.side, reversal=p.kind==="Barrido";
+      const failed=reversal?(b.c-p.invalid)*sign<0:(b.c-p.level)*sign<=0;
+      const tested=sign===1?b.l<=p.level:b.h>=p.level;
+      const confirmed=reversal?p.confirm!==null && (b.c-p.confirm)*sign>0:tested;
+      if(failed || confirmed){record(p,failed?"Invalidado":reversal?"Estructura confirmada":"Retest confirmado");return false;}
+      return true;
+    });
+    if(i<20) continue;
+    const avg=bars.slice(i-20,i).reduce((s,x)=>s+x.v,0)/20;
+    const ratio=avg>0?b.v/avg:null;
+    for(const side of [1,-1]){
+      const level=side===1?hi:lo, opposite=side===1?lo:hi, wick=side===1?b.l:b.h;
+      const inside=b.c>lo && b.c<hi;
+      const swept=inside && (wick-opposite)*side<0 && !(b.l<lo && b.h>hi);
+      const breakout=(b.c-level)*side>0 && (bars[i-1].c-level)*side<=0 && ratio!==null && ratio>=1.5;
+      if(!swept && !breakout) continue;
+      const p={side,kind:swept?"Barrido":"Ruptura",level:swept?opposite:level,confirm:swept?pivot(bars,i,side):level,invalid:swept?wick:level,ratio};
+      if(pending.some(x=>x.side===side && x.kind===p.kind)) continue;
+      pending.push(p);record(p,"Detectado");
+    }
+  }
+  return events;
+}
+const refresh=document.querySelector("#refresh"), statusLine=document.querySelector("#status"), list=document.querySelector("#events");
+const price=x=>x==null?"sin pivote":x.toLocaleString("es-PY",{maximumFractionDigits:2});
+refresh.onclick=async()=>{
+  refresh.disabled=true;list.replaceChildren();statusLine.textContent="Consultando Kraken…";
+  try{
+    const response=await fetch("https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=5",{cache:"no-store",signal:AbortSignal.timeout(15000)});
+    if(!response.ok) throw Error("Kraken no respondió correctamente.");
+    const bars=candles(await response.json(),Date.now()/1000), events=scan(bars);
+    statusLine.textContent="Último cierre "+paraguay.format((bars.at(-1).t+300)*1000)+" · "+events.length+" eventos en el historial consultado. Solo observación.";
+    for(const e of events.reverse()){
+      const item=document.createElement("li");
+      item.textContent=[paraguay.format(e.time*1000),e.session,e.kind+(e.side===1?" alcista":" bajista"),e.state,"Nivel "+price(e.level),"Confirmación "+price(e.confirm),"Invalidación "+price(e.invalid),"Volumen inicial "+(e.ratio?.toFixed(2)??"s/d")+"×"].join(" · ");
+      list.append(item);
+    }
+  }catch(error){statusLine.textContent="Consulta fallida. "+error.message;}
+  finally{refresh.disabled=false;}
+};
+</script></html>
