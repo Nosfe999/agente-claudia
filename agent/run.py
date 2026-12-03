@@ -99,7 +99,8 @@ class Ctx:
         # push inmediato solo si el hecho es reciente (<= NEWS_PUSH_MAX_AGE_MIN, fecha real del feed y la IA no lo ve como viejo)
         recent = (kind != "noticia" or (dated and fresh and ts is not None
                   and 0 <= self.now - ts <= config.NEWS_PUSH_MAX_AGE_MIN * 60))
-        news_push = (kind == "noticia" and push_eligible and recent and config.NEWS_PUSH and severity >= config.NEWS_PUSH_MIN_SEV
+        verified = bool(evidence and evidence.get("document_sha256") and evidence.get("claim_status") == "confirmada")
+        news_push = (kind == "noticia" and verified and push_eligible and recent and config.NEWS_PUSH and severity >= config.NEWS_PUSH_MIN_SEV
                      and not (by == "reglas-ia" and self.fallback_pushes >= config.MAX_FALLBACK_PUSH))
         if news_push:  # excepción: noticia de alto impacto => push inmediato, a cualquier hora (incluso con el mercado cerrado)
             age = int((self.now-ts)/60) if ts else 0
@@ -110,7 +111,7 @@ class Ctx:
             self.pushes += pushed
             if by == "reglas-ia":
                 self.fallback_pushes += 1
-        elif config.DIGEST_ONLY or (kind == "noticia" and (not push_eligible or evidence)):
+        elif config.DIGEST_ONLY or kind == "noticia":
             pass  # modo resumen: la alerta solo se guarda; el aviso va en el resumen de la killzone
         elif severity >= config.MIN_SEVERITY and self._muted(asset):
             self.muted += 1
@@ -851,16 +852,22 @@ def briefing_job(ctx):
     due = loc.weekday() < 5 and (loc.hour, loc.minute) >= (config.BRIEFING_HOUR, 30) and loc.hour < config.BRIEFING_HOUR + 3
     if not due or ctx.st.get("last_briefing") == today:
         return
-    try:
-        text = llm.briefing(ctx.st, context_text(ctx))
-    except llm.LLMUnavailable as e:  # sin IA no es un fallo del agente: se reintenta en el próximo ciclo
-        log.warning("Briefing pendiente, ninguna IA disponible: %s", e)
+    report = decision.build(ctx.market, ctx.alerts, ctx.st.get("decision", {}), sessions.SESSIONS[2],
+                            ctx.now, ctx.st["last"].get("noticias_fetch", 0))
+    title = report["text"].split(" · ")[0] + " · Briefing de la mañana"
+    key = "morning:" + today
+    if config.NTFY_TOPIC and not delivery.reserve(key):
+        return
+    pushed = notify.push(title, report["text"], priority=3, tags=["newspaper"], reservation=key)
+    if not pushed:
         return
     ctx.st["last_briefing"] = today
+    ctx.st["decision"] = report
+    ctx.pushes += 1
     ctx.alerts.insert(0, {"ts": int(ctx.now), "asset": "MACRO", "kind": "briefing", "direction": "neutral",
-                          "severity": 1, "title": "Briefing de la mañana", "body": text, "link": "",
-                          "source": "IA", "pushed": 1, "by": "ia"})
-    notify.push("🗞️ Briefing de mercado", text, priority=3, tags=["newspaper"])
+                          "severity": 1, "title": title, "body": report["text"], "link": "",
+                          "source": "reglas", "pushed": 1, "by": "reglas", "decision":report,
+                          "ntfy_accepted_ts":int(ctx.clock()), "android_received_ts":None})
 
 
 # ---------------- principal ----------------

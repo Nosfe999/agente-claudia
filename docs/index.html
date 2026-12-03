@@ -118,15 +118,19 @@ const views={
  async alerts(){
   const a=await data('alerts.json');
   const historical=a.some(x=>x.session_key&&!x.decision)?await data('scorecard.json').catch(()=>null):null;
-  const list=a.filter(x=>(x.severity>=2||x.session_key)&&(filter==='ALL'||x.asset.split(',').includes(filter)||x.decision?.rows.some(r=>r.symbol===filter)));
+  const list=a.filter(x=>(x.severity>=2||x.session_key||x.decision)&&(filter==='ALL'||x.asset.split(',').includes(filter)||x.decision?.rows.some(r=>r.symbol===filter)));
+  const lastSession=list.find(x=>x.session_key);
+  const headline=x=>x===lastSession || x.claim_status==='confirmada' && x.severity>=4 && Date.now()/1000-x.ts<=7200;
+  list.sort((a,b)=>Number(headline(b))-Number(headline(a)) || b.ts-a.ts);
   const chips=['ALL','BTC','XAUUSD','EURUSD','NASDAQ','SP500','MACRO'].map(x=>`<button class="chip ${x===filter?'on':''}" data-f="${x}">${x==='ALL'?'Todos':x}</button>`).join('');
   $('#m').innerHTML=staleBanner()+`<div class="chips" id="chips">${chips}</div>`+(list.length?list.slice(0,60).map(x=>{
     const l=safeUrl(x.link);
     return `<div class="card s${x.severity} ${esc(x.direction)}"><div class="row"><b>${esc(x.decision?.rows.find(r=>r.priority)?.symbol || (x.decision?'Sesión':x.asset))}</b><span class="mut">${ago(x.ts)} · ${x.severity}/5${x.by&&x.by.startsWith('reglas')?' · sin IA':''}</span></div>
     <div style="margin:4px 0">${l?`<a href="${esc(l)}" target="_blank" rel="noopener">${esc(x.title)}</a>`:esc(x.title)}</div>
-    <pre class="mut">${esc(x.session_key && !x.decision ? Lib.historicalBrief(x,historical) : x.body)}</pre>
+    <pre class="mut">${esc(x.session_key && !x.decision ? Lib.historicalBrief(x,historical) : (x.body||'').replace(/Confianza \d+(?:[.,]\d+)?%\s*·?\s*/gi,''))}</pre>
     ${x.decision?x.decision.rows.filter(r=>r.priority && safeUrl(r.url)).map(r=>`<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.symbol)} · ${esc(r.source)}</a>`).join(' · '):''}
     ${x.price_observation?.status==='observada'?`Precio observado ${esc(x.price_observation.observed_pct.toFixed(2))}% · ${fmtT(x.price_observation.start)}–${fmtT(x.price_observation.end)} · ${esc(x.price_observation.source)}`:''}
+    ${x.provenance?`<details><summary>Origen de la afirmación</summary>Publicadores: ${esc(x.provenance.publisher_domains.join(', ')||'desconocidos')}. Cable compartido: ${esc(Object.keys(x.provenance.shared_origin_publishers||{}).join(', ')||'sin identificar')}. Confirmaciones independientes: ${Number(x.provenance.independent_confirmations)||0}.</details>`:''}
     ${x.first_detected_ts?`<div class="mut">Publicado ${fmtT(x.published_ts)} · detectado ${fmtT(x.first_detected_ts)} · verificado ${fmtT(x.verified_ts)} PY</div>`:''}
     ${x.kind==='noticia'?esc([x.claim_status||'sin verificar',x.claim_scope,x.causality&&'causa '+x.causality].filter(Boolean).join(' · ')):''}
     ${x.pushed?`<div class="mut">ntfy ${x.ntfy_accepted_ts?fmtT(x.ntfy_accepted_ts):'sin hora registrada'} · Android desconocido</div>`:''}</div>`}).join(''):'<div class="card mut">Sin alertas todavía. El agente está vigilando.</div>')
@@ -231,10 +235,14 @@ const views={
   ${[['entry','Entrada CFD'],['stop','Stop tras barrido'],['cost','Costo total en unidades de precio']].map(([k,l])=>`<label>${l}</label><input required type="number" step="any" name="${k}">`).join('')}
   <button class="btn">Registrar barrido, rechazo y retorno al rango</button></form>`;
   for(const [i,r] of rows.entries())if(!r.outcome)html+=`<form class="card finish" data-index="${i}"><b>${esc(r.symbol)} · objetivo ${r.target} · stop ${r.stop}</b><label>Primer desenlace observado</label><select name="result"><option>TP</option><option>SL</option><option>vencido</option></select><label>Precio real o simulado de salida</label><input required type="number" step="any" name="exit"><button class="btn">Cerrar observación</button></form>`;
-  $('#m').innerHTML=html+'<p>Una oportunidad por día PY. Ambos grupos usan la primera confirmación registrada. Guardado en este navegador.</p>';
-  $('#m').onsubmit=e=>{e.preventDefault();const f=e.target, values=new FormData(f), n=k=>Number(values.get(k));
-   try{if(f.id==='capture')save([...rows,Study.capture(rows,active,{symbol:values.get('symbol'),side:n('side'),entry:n('entry'),stop:n('stop'),cost:n('cost')},Date.now()/1000)]);
-   else if(f.matches('.finish')){const i=Number(f.dataset.index);rows[i]=Study.close(rows[i],values.get('result'),n('exit'),Date.now()/1000);save(rows)}}catch(err){alert(err.message)}};
+  $('#m').innerHTML=html+'<p>Resultado experimental inconcluso. Una oportunidad por día PY. Ambos grupos usan la primera confirmación registrada. Guardado en este navegador.</p>';
+  $('#m').onsubmit=async e=>{e.preventDefault();const f=e.target, values=new FormData(f), n=k=>Number(values.get(k));
+   try{await navigator.locks.request(key,()=>{
+     const latest=JSON.parse(localStorage.getItem(key)||'[]');
+     if(f.id==='capture') save([...latest,Study.capture(latest,active,{symbol:values.get('symbol'),side:n('side'),entry:n('entry'),stop:n('stop'),cost:n('cost')},Date.now()/1000)]);
+     else if(f.matches('.finish')){const i=Number(f.dataset.index);latest[i]=Study.close(latest[i],values.get('result'),n('exit'),Date.now()/1000);save(latest)}
+   })}catch(err){alert(err.message)}};
+
  },
  async journal(){
   let T=[];try{T=JSON.parse(ls.get('journal','[]'))}catch(e){}
