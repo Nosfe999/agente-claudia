@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import re
 import sys
 import time
 from datetime import datetime, timedelta
@@ -568,7 +569,13 @@ def fallback_digest(ctx):
         L.append("• Sin noticias relevantes")
     L.append("ANÁLISIS (sin IA)")
     plans = digest_plans(ctx)
-    for a, s in ctx.market.get("snapshots", {}).items():
+    snapshots = ctx.market.get("snapshots", {})
+    for a in config.ASSETS:
+        s = snapshots.get(a)
+        if not s or s["stale"]:
+            reason = "datos desactualizados" if s else "sin datos"
+            L.append(f"⚪ {a} neutral · {reason} · sin plan")
+            continue
         st = ctx.market.get("structure", {}).get(a)
         px = s["price"]
         label, d = digest_bias(ctx, a)
@@ -635,12 +642,29 @@ def digest_plans(ctx):
     return out
 
 
-def ensure_plans(text, plans):
-    """Garantiza que cada plan aparezca con sus cifras exactas aunque la IA lo omita o lo altere."""
-    miss = [a for a, p in plans.items() if px(p["sl"]) not in text or px(p["tp"]) not in text or px(p["entry"]) not in text]
-    if not miss:
-        return text
-    return text + "\nPLAN 1:2\n" + "\n".join(f"{EMOJI[plans[a]['dir']]} {a} {plans[a]['dir']}: {plan_line(plans[a])}" for a in miss)
+def valid_digest_analysis(text, expected, plans):
+    """Valida símbolos, sesgos y planes dentro del bloque de cada activo."""
+    section = re.search(
+        r"^\s*\**ANÁLISIS\**[ \t]*\n(.*?)(?=^[ \t]*(?:⚠️[ \t]*)?\**(?:CONTEXTO|AGENDA)\**[ \t]*$|\Z)",
+        text, re.MULTILINE | re.DOTALL,
+    )
+    if not section:
+        return False
+    blocks = re.split(r"(?m)(?=^[ \t]*[🟢🔴⚪])", section[1])
+    seen = set()
+    for block in filter(str.strip, blocks):
+        match = re.match(r"[ \t]*([🟢🔴⚪])\s+(\w+)\s+(alcista|bajista|neutral)\s*·", block)
+        if not match:
+            return False
+        icon, asset, direction = match.groups()
+        if asset in seen or expected.get(asset) != direction or EMOJI[direction] != icon:
+            return False
+        plan = plans.get(asset)
+        details = re.findall(r"entrada[^\n]*", block, re.IGNORECASE)
+        if details != ([plan_line(plan)] if plan else []):
+            return False
+        seen.add(asset)
+    return seen == set(expected)
 
 
 def _day(ts):
@@ -709,7 +733,13 @@ def digest_job(ctx, fast=False):
         text, by = fallback_digest(ctx), "reglas"
     else:
         try:
-            text, by = ensure_plans(llm.digest(ctx.st, digest_context(ctx, header, plans)), plans), "ia"
+            text, by = llm.digest(ctx.st, digest_context(ctx, header, plans)), "ia"
+            snapshots = ctx.market.get("snapshots", {})
+            expected = {asset: digest_bias(ctx, asset)[1] if asset in snapshots and not snapshots[asset]["stale"]
+                        else "neutral" for asset in config.ASSETS}
+            if not valid_digest_analysis(text, expected, plans):
+                log.warning("Resumen %s: análisis de IA inválido; se usa el resumen por reglas", window.key)
+                text, by = fallback_digest(ctx), "reglas"
         except llm.LLMUnavailable:
             text, by = fallback_digest(ctx), "reglas"
     extra = score_lines(ctx)
