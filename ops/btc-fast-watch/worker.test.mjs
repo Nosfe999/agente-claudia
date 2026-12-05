@@ -35,7 +35,7 @@ function fixture(current, old = venues) {
   const requests = [];
   const request = async (url, options = {}) => {
     requests.push({url, options});
-    if (url.includes("binance.com")) return response({price: String(current.binance)});
+    if (url.includes("binance.vision")) return response({price: String(current.binance)});
     if (url.includes("coinbase.com")) return response({price: String(current.coinbase)});
     if (url.includes("kraken.com")) return response({result: {XXBTZUSD: {c: [String(current.kraken)]}}});
     if (url.includes("ntfy.sh")) return response({id: "test"}, 200);
@@ -58,6 +58,15 @@ test("sends an immediate ntfy alert when two public venues confirm a drop", asyn
   assert.match(notification.options.body, /no identifica causa/);
 });
 
+test("an upward market alert does not carry a downward chart tag", async () => {
+  const f = fixture({binance: 51_700, coinbase: 51_720, kraken: 51_690});
+  const result = await check(f.env, {now: t0 + 5 * 60_000, request: f.request});
+  assert.equal(result.status, "sent");
+  const notification = f.requests.find(x => x.url.includes("ntfy.sh"));
+  assert.equal(notification.options.headers.Tags, "chart_with_upwards_trend");
+  assert.match(notification.options.body, /Movimiento alcista/);
+});
+
 test("deduplicates a sustained event during the alert cooldown", async () => {
   const f = fixture(prices);
   assert.equal((await check(f.env, {now: t0 + 5 * 60_000, request: f.request})).status, "sent");
@@ -76,9 +85,10 @@ test("stores history and stays silent when thresholds are not reached", async ()
 
 test("fails closed when fewer than two exchange feeds answer", async () => {
   const f = fixture(prices);
-  f.request = async url => url.includes("binance.com")
+  f.request = async url => url.includes("binance.vision")
     ? response({price: "48000"})
     : response({}, 503);
   const result = await check(f.env, {now: t0 + 5 * 60_000, request: f.request});
   assert.equal(result.status, "insufficient_sources");
 });
+

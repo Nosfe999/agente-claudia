@@ -2,7 +2,7 @@ const VENUES = [
   {
     id: "binance",
     label: "Binance BTCUSDT",
-    url: "https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT",
+    url: "https://data-api.binance.vision/api/v3/ticker/price?symbol=BTCUSDT",
     read: data => Number(data.price),
   },
   {
@@ -153,13 +153,20 @@ export async function check(env, {now = Date.now(), request = fetch} = {}) {
     if (now / 1000 - last >= ALERT_COOLDOWN_SECONDS) eligible.push(event);
   }
   if (!eligible.length) return {status: "cooldown", events};
+  const hasDownMove = eligible.some(event => event.kind === "market_move" && event.direction === "bajista");
+  const hasUpMove = eligible.some(event => event.kind === "market_move" && event.direction === "alcista");
+  const trendTag = hasDownMove && !hasUpMove
+    ? "chart_with_downwards_trend"
+    : hasUpMove && !hasDownMove
+      ? "chart_with_upwards_trend"
+      : "warning";
 
   const send = await request(`https://ntfy.sh/${encodeURIComponent(env.NTFY_TOPIC)}`, {
     method: "POST",
     headers: {
       "Title": "BTC: movimiento extraordinario",
       "Priority": "urgent",
-      "Tags": "warning,chart_with_downwards_trend",
+      "Tags": trendTag,
       "Content-Type": "text/plain; charset=utf-8",
     },
     body: formatAlert(eligible, snapshot),
@@ -183,3 +190,4 @@ export default {
     }
   },
 };
+
