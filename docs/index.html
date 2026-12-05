@@ -45,6 +45,7 @@ a{color:var(--acc)}
 <header><h1>📈 Mercado Agent</h1><div class="mut"><span id="dot"></span><span id="hs">…</span></div></header>
 <main id="m"></main>
 <nav id="nav"></nav>
+<script src="study.js"></script>
 <script src="lib.js"></script>
 <script>
 const REPO='Nosfe999/agente-claudia';
@@ -52,17 +53,17 @@ const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const safeUrl=u=>/^https?:\/\//i.test(u||'')?u:'';
 const ls={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:v}catch(e){return d}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
-const TZ=Intl.DateTimeFormat().resolvedOptions().timeZone||'America/Asuncion';
+const TZ='America/Asuncion';
 const base=()=>`https://raw.githubusercontent.com/${ls.get('repo',REPO)}/data/`;
 async function data(name){
   const r=await fetch(base()+name+'?t='+Math.floor(Date.now()/60000),{cache:'no-store'});
   if(!r.ok)throw new Error(name+': HTTP '+r.status+' (¿el agente ya corrió una vez?)');
   return r.json();
 }
-const TABS=[['alerts','🔔','Alertas'],['market','📊','Mercado'],['sess','🕐','Sesiones'],['risk','🧮','Riesgo'],['journal','📓','Diario'],['score','🎯','Aciertos'],['ask','💬','Analista']];
+const TABS=[['alerts','🔔','Alertas'],['market','📊','Mercado'],['sess','🕐','Sesiones'],['risk','🧮','Riesgo'],['study','⚖','Estudio'],['journal','📓','Diario'],['score','🎯','Aciertos'],['ask','💬','Analista']];
 let tab='alerts',filter='ALL',per='day',timer=null,H=null;
 const ago=ts=>{const m=Math.round((Date.now()/1000-ts)/60);return m<1?'ahora':m<60?m+' min':m<1440?Math.round(m/60)+' h':Math.round(m/1440)+' d'};
-const fmtT=ts=>new Date(ts*1000).toLocaleString('es',{weekday:'short',hour:'2-digit',minute:'2-digit',day:'numeric',month:'short'});
+const fmtT=ts=>new Date(ts*1000).toLocaleString('es',{timeZone:TZ,weekday:'short',hour:'2-digit',minute:'2-digit',day:'numeric',month:'short'});
 const pct=v=>`<span class="${v>=0?'up':'dn'}">${v>=0?'+':''}${v.toFixed(2)}%</span>`;
 const mins=m=>m==null?'':m<60?m+' min':Math.floor(m/60)+' h '+(m%60)+' min';
 
@@ -116,13 +117,23 @@ function posCards(d){
 const views={
  async alerts(){
   const a=await data('alerts.json');
-  const list=a.filter(x=>x.severity>=2&&(filter==='ALL'||x.asset.split(',').includes(filter)));
+  const historical=a.some(x=>x.session_key&&!x.decision)?await data('scorecard.json').catch(()=>null):null;
+  const list=a.filter(x=>(x.severity>=2||x.session_key||x.decision)&&(filter==='ALL'||x.asset.split(',').includes(filter)||x.decision?.rows.some(r=>r.symbol===filter)));
+  const lastSession=list.find(x=>x.session_key);
+  const headline=x=>x===lastSession || x.claim_status==='confirmada' && x.severity>=4 && Date.now()/1000-x.ts<=7200;
+  list.sort((a,b)=>Number(headline(b))-Number(headline(a)) || b.ts-a.ts);
   const chips=['ALL','BTC','XAUUSD','EURUSD','NASDAQ','SP500','MACRO'].map(x=>`<button class="chip ${x===filter?'on':''}" data-f="${x}">${x==='ALL'?'Todos':x}</button>`).join('');
   $('#m').innerHTML=staleBanner()+`<div class="chips" id="chips">${chips}</div>`+(list.length?list.slice(0,60).map(x=>{
     const l=safeUrl(x.link);
-    return `<div class="card s${x.severity} ${esc(x.direction)}"><div class="row"><b>${esc(x.asset)}</b><span class="mut">${ago(x.ts)} · ${x.severity}/5${x.by&&x.by.startsWith('reglas')?' · sin IA':''}</span></div>
+    return `<div class="card s${x.severity} ${esc(x.direction)}"><div class="row"><b>${esc(x.decision?.rows.find(r=>r.priority)?.symbol || (x.decision?'Sesión':x.asset))}</b><span class="mut">${ago(x.ts)} · ${x.severity}/5${x.by&&x.by.startsWith('reglas')?' · sin IA':''}</span></div>
     <div style="margin:4px 0">${l?`<a href="${esc(l)}" target="_blank" rel="noopener">${esc(x.title)}</a>`:esc(x.title)}</div>
-    <pre class="mut">${esc(x.body)}</pre></div>`}).join(''):'<div class="card mut">Sin alertas todavía. El agente está vigilando.</div>')
+    <pre class="mut">${esc(x.session_key && !x.decision ? Lib.historicalBrief(x,historical) : (x.body||'').replace(/Confianza \d+(?:[.,]\d+)?%\s*·?\s*/gi,''))}</pre>
+    ${x.decision?x.decision.rows.filter(r=>r.priority && safeUrl(r.url)).map(r=>`<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.symbol)} · ${esc(r.source)}</a>`).join(' · '):''}
+    ${x.price_observation?.status==='observada'?`Precio observado ${esc(x.price_observation.observed_pct.toFixed(2))}% · ${fmtT(x.price_observation.start)}–${fmtT(x.price_observation.end)} · ${esc(x.price_observation.source)}`:''}
+    ${x.provenance?`<details><summary>Origen de la afirmación</summary>Publicadores: ${esc(x.provenance.publisher_domains.join(', ')||'desconocidos')}. Cable compartido: ${esc(Object.keys(x.provenance.shared_origin_publishers||{}).join(', ')||'sin identificar')}. Confirmaciones independientes: ${Number(x.provenance.independent_confirmations)||0}.</details>`:''}
+    ${x.first_detected_ts?`<div class="mut">Publicado ${fmtT(x.published_ts)} · detectado ${fmtT(x.first_detected_ts)} · verificado ${fmtT(x.verified_ts)} PY</div>`:''}
+    ${x.kind==='noticia'?esc([x.claim_status||'sin verificar',x.claim_scope,x.causality&&'causa '+x.causality].filter(Boolean).join(' · ')):''}
+    ${x.pushed?`<div class="mut">ntfy ${x.ntfy_accepted_ts?fmtT(x.ntfy_accepted_ts):'sin hora registrada'} · Android desconocido</div>`:''}</div>`}).join(''):'<div class="card mut">Sin alertas todavía. El agente está vigilando.</div>')
     +'<p class="disc">Información, no asesoría financiera.</p>';
   $('#chips').onclick=e=>{const b=e.target.closest('[data-f]');if(b){filter=b.dataset.f;views.alerts()}};
  },
@@ -138,8 +149,13 @@ const views={
   if(!s.length)h+='<div class="card mut">Sin precios todavía.</div>';
   if(d.fear_greed)h+=`<div class="card row"><span>Miedo y codicia (cripto)</span><b>${d.fear_greed.value} · ${esc(d.fear_greed.label)}</b></div>`;
   h+=posCards(d);
+  const counts=obj=>Object.entries(obj||{}).map(([k,n])=>esc(k)+' '+Number(n)).join(' · ')||'sin casos';
+  h+=`<div class="card">Noticias del archivo reciente · ${counts(H?.claim_counts_recent)}<br>Sesgo al cierre (sin ejecución) · ${counts(H?.bias_outcomes)}</div>`;
+  for(const item of d.breaking_review?.items||[]) h+=`<div class="card mut"><b>${esc(item.breaking.assets.join(', '))} · En revisión</b><p>${esc(item.title)}</p>${esc(item.source)} · ${fmtT(item.ts)} · sin verificar. Causa y magnitud pendientes.</div>`;
+  if(H?.delivery){const m=H.delivery;const show=x=>x.n?`n=${x.n} · mediana ${x.median_s}s · p95 ${x.p95_s}s · peor ${x.worst_s}s`:'sin casos';
+    h+=`<div class="card">Plazo de resumen (negativo = anticipado)<br>${show(m.session_relative_to_deadline)}<br>A tiempo ${m.session_status.on_time||0}/${m.session_count} · sin aceptación ${m.session_count-m.session_relative_to_deadline.n}<br>Urgentes desde publicación · ${show(m.urgent_publication_to_acceptance)} · sin aceptación ${m.urgent_without_acceptance}<br>Resúmenes duplicados observados ${m.duplicate_session_acceptances} · urgentes con reserva previa ${m.urgent_reservations_prevented}</div>`;}
   h+='<h3 class="mut" style="margin:14px 0 6px">Eventos de alto impacto (USD/EUR)</h3>';
-  h+=(d.calendar||[]).length?d.calendar.map(e=>`<div class="card"><div class="row"><b>${esc(e.country)} ${esc(e.title)}</b><span class="mut">${fmtT(e.ts)}</span></div><div class="mut">Prev ${esc(e.previous||'–')} · Pron ${esc(e.forecast||'–')}</div></div>`).join(''):'<div class="card mut">Sin eventos próximos.</div>';
+  h+=(d.calendar||[]).length?d.calendar.map(e=>`<div class="card"><div class="row"><b>${esc(e.country)} ${esc(e.title)}</b><span class="mut">${fmtT(e.ts)}</span></div><div class="mut">Publicado ${esc(e.actual??'s/d')} · Revisión ${esc(e.revised??'s/d')} · Prev ${esc(e.previous||'–')} · Pron ${esc(e.forecast||'–')}</div></div>`).join(''):'<div class="card mut">Sin eventos próximos.</div>';
   if(H){h+=`<h3 class="mut" style="margin:14px 0 6px">Estado del agente</h3><div class="card mut">IA: ${esc(H.llm)}${H.model?' · '+esc(H.model):''}<br>Noticias: ${d.news_sources?d.news_sources.ok+'/'+d.news_sources.total+' fuentes':'–'}<br>${Object.entries(H.errors||{}).map(([k,v])=>`<span class="dn">${esc(k)}: ${esc(v)}</span>`).join('<br>')}</div>`}
   $('#m').innerHTML=h;
  },
@@ -202,6 +218,31 @@ const views={
   h+=`<p class="disc">Plan 1:${rr}: entrada = precio al enviar el resumen; SL tras el nivel estructural más cercano (o 4×ATR15); TP = 2× el riesgo. Acierto = TP antes que SL antes de que termine la killzone. % = aciertos/(aciertos+fallos); sin movimiento se muestra aparte y cuenta en R. Con 1:${rr} el punto de equilibrio es ${be} %; el azar también da ≈ ${be} %. El día es la fecha local en que se emitió el sesgo.</p>`;
   $('#m').innerHTML=h;
   $('#pchips').onclick=e=>{const b=e.target.closest('[data-p]');if(b){per=b.dataset.p;views.score()}};
+ },
+ async study(){
+  const key='claudia-study-'+Study.version, rows=JSON.parse(localStorage.getItem(key)||'[]');
+  const alerts=await data('alerts.json'), now=Date.now()/1000;
+  const active=alerts.find(a=>a.decision && a.study_start<=now && now<a.study_end && ['lon','ny'].includes(a.decision.session));
+  const save=values=>{localStorage.setItem(key,JSON.stringify(values));views.study()};
+  const report=group=>{const x=Study.stats(group);return [ ['Base',x.base],['Claudia',x.filtered] ].map(([name,a])=>
+    `${name} · n=${a.n} · E ${a.expectancy?.toFixed(2)??'—'} R · DD ${a.dd.toFixed(2)} R · TP/SL/vencidos ${a.tp}/${a.sl}/${a.expired}`).join('<br>')+
+    `<br>Pérdidas evitadas ${x.avoided} · ganadoras descartadas ${x.missed} · diferencia por oportunidad ${x.pairedDelta?.toFixed(2)??'—'} R`;};
+  let html=`<div class="card">Estudio prospectivo · ${Study.version}<br>${report(rows)}</div>`;
+  for(const field of ['session','symbol','evidence']) for(const value of new Set(rows.map(r=>r[field])))
+    html+=`<details class="card"><summary>${esc(value)}</summary>${report(rows.filter(r=>r[field]===value))}</details>`;
+  if(active)html+=`<form class="card" id="capture"><b>Primera confirmación M5 del día</b><label>Activo</label><select name="symbol">${active.decision.rows.map(r=>`<option>${esc(r.symbol)}</option>`).join('')}</select>
+  <label>Dirección</label><select name="side"><option value="1">Largo</option><option value="-1">Corto</option></select>
+  ${[['entry','Entrada CFD'],['stop','Stop tras barrido'],['cost','Costo total en unidades de precio']].map(([k,l])=>`<label>${l}</label><input required type="number" step="any" name="${k}">`).join('')}
+  <button class="btn">Registrar barrido, rechazo y retorno al rango</button></form>`;
+  for(const [i,r] of rows.entries())if(!r.outcome)html+=`<form class="card finish" data-index="${i}"><b>${esc(r.symbol)} · objetivo ${r.target} · stop ${r.stop}</b><label>Primer desenlace observado</label><select name="result"><option>TP</option><option>SL</option><option>vencido</option></select><label>Precio real o simulado de salida</label><input required type="number" step="any" name="exit"><button class="btn">Cerrar observación</button></form>`;
+  $('#m').innerHTML=html+'<p>Resultado experimental inconcluso. Una oportunidad por día PY. Ambos grupos usan la primera confirmación registrada. Guardado en este navegador.</p>';
+  $('#m').onsubmit=async e=>{e.preventDefault();const f=e.target, values=new FormData(f), n=k=>Number(values.get(k));
+   try{await navigator.locks.request(key,()=>{
+     const latest=JSON.parse(localStorage.getItem(key)||'[]');
+     if(f.id==='capture') save([...latest,Study.capture(latest,active,{symbol:values.get('symbol'),side:n('side'),entry:n('entry'),stop:n('stop'),cost:n('cost')},Date.now()/1000)]);
+     else if(f.matches('.finish')){const i=Number(f.dataset.index);latest[i]=Study.close(latest[i],values.get('result'),n('exit'),Date.now()/1000);save(latest)}
+   })}catch(err){alert(err.message)}};
+
  },
  async journal(){
   let T=[];try{T=JSON.parse(ls.get('journal','[]'))}catch(e){}

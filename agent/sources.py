@@ -189,6 +189,7 @@ def chart_levels(intra):
                 groups.setdefault(t.date(), []).append(bar)
         if groups:
             latest = groups[max(groups)]
+            out[f"{session.key}_ts"] = latest[-1]["t"]
             out[f"{session.key}_h"] = max(b["h"] for b in latest)
             out[f"{session.key}_l"] = min(b["l"] for b in latest)
     price, best = intra[-1]["c"], None
@@ -272,6 +273,7 @@ def snapshot(asset):
     snap = build_snapshot(asset, intra, daily, src)
     if snap:
         snap["news_market"] = reaction(intra, time.time())
+        snap["closed_prices"] = [[b["t"]+900,b["c"]] for b in intra if b["t"]+900 <= time.time()][-100:]
     return snap
 
 
@@ -287,6 +289,7 @@ def fetch_calendar():
         except (KeyError, ValueError):
             continue
         out.append({"title": e.get("title", ""), "country": e["country"], "ts": ts,
+                    "actual": e.get("actual"), "revised": e.get("revised"),
                     "forecast": e.get("forecast", ""), "previous": e.get("previous", "")})
     out.sort(key=lambda x: x["ts"])
     return out

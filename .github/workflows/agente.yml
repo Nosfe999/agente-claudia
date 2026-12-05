@@ -50,6 +50,7 @@ jobs:
       GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
       MIN_SEVERITY: ${{ vars.MIN_SEVERITY }}
       LOCAL_TZ: ${{ vars.LOCAL_TZ }}
+      CLAUDIA_RESERVATION_TOKEN: ${{ github.token }}
       DATA_DIR: data-out
     steps:
       - uses: actions/checkout@v4
@@ -64,7 +65,9 @@ jobs:
       - name: Cargar datos previos (rama data)
         run: |
           REMOTE="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
-          git clone --depth 1 --branch data "$REMOTE" data-out 2>/dev/null || mkdir -p data-out
+          git clone --depth 1 --branch data "$REMOTE" data-out
+          for file in state scorecard alerts; do python -m json.tool "data-out/$file.json" >/dev/null; done
+          git -C data-out rev-parse HEAD > "$RUNNER_TEMP/data-parent"
           rm -rf data-out/.git
 
       - name: Ejecutar ciclo del agente
@@ -79,7 +82,7 @@ jobs:
           git add -A
           git commit -q -m "datos $(date -u +%FT%TZ)"
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
-          git push -q -f origin data
+          git push -q --force-with-lease="refs/heads/data:$(cat "$RUNNER_TEMP/data-parent")" origin data
 
       - name: Mantener el cron activo (GitHub lo pausa tras 60 días sin actividad)
         continue-on-error: true

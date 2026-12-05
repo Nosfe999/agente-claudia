@@ -1,6 +1,6 @@
 // Cachea solo el "shell" de la app (mismo origen); los datos siempre van a la red.
-const CACHE = "mercado-v5";
-const SHELL = ["./", "lib.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
+const CACHE = "mercado-v6";
+const SHELL = ["./", "lib.js", "study.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

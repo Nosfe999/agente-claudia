@@ -4,7 +4,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit
 import requests
 
-HOSTS={"nvidianews.nvidia.com","www.apple.com","www.federalreserve.gov","www.ecb.europa.eu","www.sec.gov","ofac.treasury.gov","www.fdic.gov","www.defense.gov"}
+HOSTS={"www.bea.gov","nvidianews.nvidia.com","www.apple.com","www.federalreserve.gov","www.ecb.europa.eu","www.sec.gov","ofac.treasury.gov","www.fdic.gov","www.defense.gov"}
 def allowed(url):
     try:
         p=urlsplit(url)

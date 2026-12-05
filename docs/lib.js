@@ -108,6 +108,19 @@
   }
   function cmp(a, b) { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; }
 
-  const Lib = { CONTRACT, positionSize, sessionsStatus, forexOpen, calcR, journalStats, pickModel, localParts };
+  function historicalBrief(alert, score) {
+    const session = {asia:'Asia', lon:'Londres', ny:'Nueva York'}[alert.session_key?.split(':')[0]];
+    const same = [...(score?.open||[]), ...(score?.done||[])].filter(r => r.ts===alert.ts && r.slot===session);
+    const lines = [];
+    for (const asset of Object.keys(CONTRACT)) {
+      const directions = new Set(same.filter(r=>r.asset===asset).map(r=>r.dir));
+      if (directions.size!==1) continue;
+      const [direction] = directions;
+      if (['alcista','bajista','neutral'].includes(direction)) lines.push(asset+' · '+session+' · '+direction+' (registro experimental)');
+    }
+    return lines.length ? lines.join('\n') : 'Resumen histórico sin registro inequívoco por activo.';
+  }
+
+  const Lib = { historicalBrief, CONTRACT, positionSize, sessionsStatus, forexOpen, calcR, journalStats, pickModel, localParts };
   if (typeof module !== 'undefined' && module.exports) module.exports = Lib; else root.Lib = Lib;
 })(typeof window !== 'undefined' ? window : globalThis);
