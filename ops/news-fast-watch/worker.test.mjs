@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {candidates,decision,tick} from "./worker.mjs";
+import {candidates,decision,tick,deliveryTest} from "./worker.mjs";
 const now=Date.parse("2026-12-11T18:05:00Z");
 const url="https://www.federalreserve.gov/newsevents/pressreleases/monetary20261211a.htm";
 const feed=(link=url,date="Fri, 11 Dec 2026 18:00:00 GMT")=>'<rss><channel><item><link>'+link+'</link><pubDate>'+date+'</pubDate></item></channel></rss>';
@@ -58,4 +58,25 @@ test("Cloudflare-compatible redirect mode rejects redirects without following th
  await assert.rejects(tick(s.env,redirecting,now,logger),/Redirect refused: HTTP 302/);
  assert.equal(calls,1);
  assert.equal(s.state.size,0);
+});
+
+test("delivery test sends once even when market alerts disabled",async()=>{
+ const s=setup(false);
+ s.env.DELIVERY_TEST_ID="test-123";
+ s.env.DELIVERY_TEST_EXPIRES_MS=String(now+60000);
+ assert.equal(await deliveryTest(s.env,s.fetcher,now,logger),true);
+ assert.equal(await deliveryTest(s.env,s.fetcher,now,logger),false);
+ assert.equal(s.posts(),1);
+});
+test("delivery test ignores missing or expired requests and retries rejection",async()=>{
+ const s=setup(false,true);
+ assert.equal(await deliveryTest(s.env,s.fetcher,now,logger),false);
+ s.env.DELIVERY_TEST_ID="test-456";
+ s.env.DELIVERY_TEST_EXPIRES_MS=String(now);
+ assert.equal(await deliveryTest(s.env,s.fetcher,now,logger),false);
+ s.env.DELIVERY_TEST_EXPIRES_MS=String(now+60000);
+ await assert.rejects(deliveryTest(s.env,s.fetcher,now,logger),/ntfy HTTP 503/);
+ assert.equal(s.state.size,0);
+ assert.equal(await deliveryTest(s.env,s.fetcher,now,logger),true);
+ assert.equal(s.posts(),2);
 });
