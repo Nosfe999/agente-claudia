@@ -1,16 +1,22 @@
 // Independent pilot: only verified, fresh Federal Reserve rate changes.
 const FEED = "https://www.federalreserve.gov/feeds/press_all.xml";
+const ECB_FEED = "https://www.ecb.europa.eu/rss/press.html";
 const MAX_AGE = 120 * 60 * 1000;
 const PATH = /^\/newsevents\/pressreleases\/monetary(\d{8})[a-z]\.htm$/;
 const IMPACT = {
   lower: "Si sorprende al mercado: USD podría debilitarse; oro y EUR/USD podrían subir. BTC, NASDAQ y SP500 dependen del apetito por riesgo.",
   raise: "Si sorprende al mercado: USD podría fortalecerse; oro y EUR/USD podrían caer. BTC, NASDAQ y SP500 podrían sufrir presión."
 };
+// A future cutover is opt-in and keyed to publication time, not runner time.
+export function fedOwner(env, publishedMs) {
+  const cutoff = Date.parse(env.FED_CUTOVER_UTC || "");
+  return Number.isFinite(cutoff) && publishedMs >= cutoff ? "cloudflare" : "github";
+}
 function field(xml, tag) {
   const m = xml.match(new RegExp("<"+tag+"(?:\\s[^>]*)?>([\\s\\S]*?)</"+tag+">","i"));
   return m ? m[1].trim().replace(/^<!\[CDATA\[([\s\S]*?)\]\]>$/, "$1") : "";
 }
-export function candidates(xml, now) {
+export function candidates(xml, now, source="fed") {
   const out = [];
   const seen = new Set();
   for (const m of xml.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/gi)) {
@@ -19,11 +25,13 @@ export function candidates(xml, now) {
     if (!date || !Number.isFinite(ts) || ts > now || now-ts > MAX_AGE) continue;
     let u;
     try { u = new URL(field(m[1], "link")); } catch { continue; }
-    const p = PATH.exec(u.pathname);
-    if (u.origin !== "https://www.federalreserve.gov" || u.username || u.password || !p) continue;
-    const ny = new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(ts);
-    const parts = Object.fromEntries(ny.map(x=>[x.type,x.value]));
-    if (parts.year+parts.month+parts.day !== p[1]) continue;
+    const ecb = source==="ecb";
+    const p = ecb ? /^\/press\/pr\/date\/(\d{4})\/html\/ecb\.mp(\d{6})~[a-f0-9]+\.en\.html$/.exec(u.pathname) : PATH.exec(u.pathname);
+    if (u.origin !== (ecb?"https://www.ecb.europa.eu":"https://www.federalreserve.gov") || u.username || u.password || !p) continue;
+    const local = new Intl.DateTimeFormat("en-US",{timeZone:ecb?"Europe/Berlin":"America/New_York",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(ts);
+    const parts = Object.fromEntries(local.map(x=>[x.type,x.value]));
+    const day = parts.year+parts.month+parts.day;
+    if(ecb ? (parts.year!==p[1] || day.slice(2)!==p[2]) : day!==p[1]) continue;
     const url = u.origin+u.pathname;
     if (seen.has(url)) continue;
     seen.add(url);
@@ -31,9 +39,10 @@ export function candidates(xml, now) {
   }
   return out.sort((a,b)=>b.ts-a.ts).slice(0,3);
 }
-export function decision(html) {
+export function decision(html, source="fed") {
   const text = html.replace(/<!--[\s\S]*?-->/g," ").replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi," ").replace(/<[^>]*>/g," ").replace(/&nbsp;|&#160;/g," ").replace(/\s+/g," ");
-  const matches = new Set([...text.matchAll(/\bthe committee decided to (lower|raise) the target range for the federal funds rate\b/gi)].map(x=>x[1].toLowerCase()));
+  const pattern = source==="ecb" ? /\bthe governing council (?:today )?decided to (lower|raise) the three key ECB interest rates\b/gi : /\bthe committee decided to (lower|raise) the target range for the federal funds rate\b/gi;
+  const matches = new Set([...text.matchAll(pattern)].map(x=>x[1].toLowerCase()));
   return matches.size===1 ? [...matches][0] : null;
 }
 async function read(url, fetcher, maxBytes) {
@@ -53,23 +62,24 @@ async function read(url, fetcher, maxBytes) {
     return text+decoder.decode();
   } finally { await reader.cancel().catch(()=>{}); }
 }
-export async function tick(env, fetcher=fetch, now=Date.now(), logger=console) {
-  const active=env.ALERTS_ENABLED==="true";
+export async function tick(env, fetcher=fetch, now=Date.now(), logger=console, source="fed") {
+  const active=source==="fed" && env.ALERTS_ENABLED==="true";
   if (!env.NEWS_STATE) throw Error("NEWS_STATE missing");
   if (active&&!env.NTFY_TOPIC) throw Error("NTFY_TOPIC missing");
-  const xml=await read(FEED,fetcher,500000);
+  const xml=await read(source==="ecb"?ECB_FEED:FEED,fetcher,500000);
   if(!/<rss\b/i.test(xml)||!/<channel\b/i.test(xml))throw Error("unsupported feed");
-  const found=candidates(xml,now);
+  const found=candidates(xml,now,source);
   let sent=0,verified=0,failed=0;
   for(const e of found){
-    const key=(active?"sent:":"observed:")+e.url;
+    const deliver=active && fedOwner(env,e.ts)==="cloudflare";
+    const key=(deliver?"sent:":"observed:")+e.url;
     try{
       if(await env.NEWS_STATE.get(key))continue;
-      const d=decision(await read(e.url,fetcher,1000000));
+      const d=decision(await read(e.url,fetcher,1000000),source);
       if(!d)continue;
       verified++;
-      const title="Fed: "+(d==="lower"?"recorte":"suba")+" de tasa · 5/5";
-      if(active){
+      const title=(source==="ecb"?"BCE: ":"Fed: ")+(d==="lower"?"recorte":"suba")+" de tasa · 5/5";
+      if(deliver){
         const headers={"Content-Type":"application/json"};
         if(env.NTFY_TOKEN)headers.Authorization="Bearer "+env.NTFY_TOKEN;
         const res=await fetcher("https://ntfy.sh",{method:"POST",redirect:"manual",headers,signal:AbortSignal.timeout(10000),body:JSON.stringify({topic:env.NTFY_TOPIC,title,message:"BTC · XAUUSD · EURUSD · NASDAQ · SP500\n"+IMPACT[d]+"\nFuente oficial: "+e.url,priority:5,tags:["warning"],click:e.url})});
@@ -78,10 +88,10 @@ export async function tick(env, fetcher=fetch, now=Date.now(), logger=console) {
       }
       // Mark only after acceptance; a crash between push and KV write may duplicate.
       await env.NEWS_STATE.put(key,String(now),{expirationTtl:86400});
-      logger.log(JSON.stringify({event:active?"accepted":"verified_dry_run",url:e.url,publicationAgeSeconds:Math.round((now-e.ts)/1000)}));
+      logger.log(JSON.stringify({event:deliver?"accepted":"verified_dry_run",source,url:e.url,publicationAgeSeconds:Math.round((Date.now()-e.ts)/1000)}));
     }catch(err){failed++;logger.error(JSON.stringify({event:"candidate_failed",url:e.url,error:String(err.message)}));}
   }
-  logger.log(JSON.stringify({event:"news_tick",candidates:found.length,verified,sent,failed,active}));
+  logger.log(JSON.stringify({event:"news_tick",source,candidates:found.length,verified,sent,failed,active,cutoverConfigured:fedOwner(env,now)==="cloudflare"}));
   if(failed)throw Error("candidate failure; retry on next cron");
   return {verified,sent};
 }
@@ -113,6 +123,8 @@ export default {async scheduled(_event,env,ctx){
   ctx.waitUntil((async()=>{
     try { await deliveryTest(env); }
     catch(err){ console.error(JSON.stringify({event:"delivery_test_failed",error:String(err.message)})); }
-    await tick(env);
+    const results=await Promise.allSettled([tick(env,fetch,Date.now(),console,"fed"),tick(env,fetch,Date.now(),console,"ecb")]);
+    results.forEach((r,i)=>{if(r.status==="rejected")console.error(JSON.stringify({event:"source_failed",source:i===0?"fed":"ecb",error:String(r.reason?.message||r.reason)}));});
+    if(results.some(r=>r.status==="rejected"))throw Error("One or more source checks failed");
   })());
 }};
