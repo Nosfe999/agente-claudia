@@ -4,6 +4,7 @@ on:
     branches: [feature/manual-session-reports]
     paths:
       - '.github/workflows/deploy_news_pilot.yml'
+      - 'ops/news-fast-watch/**'
   workflow_dispatch:
 
 permissions:
