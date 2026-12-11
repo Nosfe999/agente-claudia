@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {candidates,decision,tick,deliveryTest} from "./worker.mjs";
+import {candidates,decision,tick,deliveryTest,fedOwner} from "./worker.mjs";
 const now=Date.parse("2026-12-11T18:05:00Z");
 const url="https://www.federalreserve.gov/newsevents/pressreleases/monetary20261211a.htm";
 const feed=(link=url,date="Fri, 11 Dec 2026 18:00:00 GMT")=>'<rss><channel><item><link>'+link+'</link><pubDate>'+date+'</pubDate></item></channel></rss>';
@@ -22,7 +22,7 @@ test("document confirmation and ambiguous or script text rejection",()=>{
 });
 function setup(active,fail=false){
  const state=new Map(); let posts=0;
- const env={ALERTS_ENABLED:String(active),NTFY_TOPIC:"mock-topic",NEWS_STATE:{get:async k=>state.get(k),put:async(k,v)=>state.set(k,v)}};
+ const env={ALERTS_ENABLED:String(active),FED_CUTOVER_UTC:"2026-12-11T17:00:00Z",NTFY_TOPIC:"mock-topic",NEWS_STATE:{get:async k=>state.get(k),put:async(k,v)=>state.set(k,v)}};
  const fetcher=async(u,opts)=>{
   if(u==="https://ntfy.sh"){posts++;assert.equal(opts.method,"POST");return new Response(null,{status:fail&&posts===1?503:200});}
   return new Response(u===url?html:feed());
@@ -79,4 +79,30 @@ test("delivery test ignores missing or expired requests and retries rejection",a
  assert.equal(s.state.size,0);
  assert.equal(await deliveryTest(s.env,s.fetcher,now,logger),true);
  assert.equal(s.posts(),2);
+});
+
+test("Fed ownership is based on publication timestamp; default GitHub",async()=>{
+ const s=setup(true);
+ delete s.env.FED_CUTOVER_UTC;
+ assert.equal(fedOwner(s.env,now),"github");
+ await tick(s.env,s.fetcher,now,logger);
+ assert.equal(s.posts(),0);
+ s.env.FED_CUTOVER_UTC="2026-12-11T18:01:00Z";
+ await tick(s.env,s.fetcher,now,logger);
+ assert.equal(s.posts(),0);
+ s.env.FED_CUTOVER_UTC="2026-12-11T18:00:00Z";
+ await tick(s.env,s.fetcher,now,logger);
+ assert.equal(s.posts(),1);
+});
+test("ECB official date, exact decision and observation-only delivery",async()=>{
+ const ecb="https://www.ecb.europa.eu/press/pr/date/2026/html/ecb.mp261211~abc123.en.html";
+ const document="<p>The Governing Council today decided to raise the three key ECB interest rates.</p>";
+ assert.equal(candidates(feed(ecb),now,"ecb").length,1);
+ assert.equal(candidates(feed(ecb.replace("261211","261210")),now,"ecb").length,0);
+ assert.equal(candidates(feed(ecb),now,"fed").length,0);
+ assert.equal(decision(document,"ecb"),"raise");
+ assert.equal(decision(document.replace("raise","keep"),"ecb"),null);
+ const s=setup(true);
+ const fetcher=async(u)=>{assert.notEqual(u,"https://ntfy.sh");return new Response(u===ecb?document:feed(ecb));};
+ assert.deepEqual(await tick(s.env,fetcher,now,logger,"ecb"),{verified:1,sent:0});
 });
