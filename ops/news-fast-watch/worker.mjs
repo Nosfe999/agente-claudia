@@ -85,4 +85,34 @@ export async function tick(env, fetcher=fetch, now=Date.now(), logger=console) {
   if(failed)throw Error("candidate failure; retry on next cron");
   return {verified,sent};
 }
-export default {async scheduled(_event,env,ctx){ctx.waitUntil(tick(env));}};
+// A deliberately armed, expiring test request; separate from market alerts.
+export async function deliveryTest(env, fetcher=fetch, now=Date.now(), logger=console) {
+  const id=env.DELIVERY_TEST_ID;
+  if(!id)return false;
+  if(!/^test-[a-zA-Z0-9-]{1,80}$/.test(id))throw Error("Invalid delivery test ID");
+  const expires=Number(env.DELIVERY_TEST_EXPIRES_MS);
+  if(!Number.isFinite(expires)||now>=expires)return false;
+  if(!env.NEWS_STATE||!env.NTFY_TOPIC)throw Error("Delivery test configuration missing");
+  const key="delivery-test:"+id;
+  if(await env.NEWS_STATE.get(key))return false;
+  const headers={"Content-Type":"application/json"};
+  if(env.NTFY_TOKEN)headers.Authorization="Bearer "+env.NTFY_TOKEN;
+  const res=await fetcher("https://ntfy.sh",{
+    method:"POST",redirect:"manual",headers,signal:AbortSignal.timeout(10000),
+    body:JSON.stringify({topic:env.NTFY_TOPIC,title:"CLAUDIA | PRUEBA DEL SISTEMA",
+      message:"Prueba tecnica Cloudflare → ntfy → Android. No es una noticia ni una señal de trading. ID: "+id,
+      priority:3,tags:["information_source"]})
+  });
+  if(!res.ok)throw Error("Delivery test: ntfy HTTP "+res.status);
+  const receipt=await res.json().catch(()=>({}));
+  await env.NEWS_STATE.put(key,String(now),{expirationTtl:604800});
+  logger.log(JSON.stringify({event:"delivery_test_accepted",testId:id,http:res.status,receiptId:receipt.id||null}));
+  return true;
+}
+export default {async scheduled(_event,env,ctx){
+  ctx.waitUntil((async()=>{
+    try { await deliveryTest(env); }
+    catch(err){ console.error(JSON.stringify({event:"delivery_test_failed",error:String(err.message)})); }
+    await tick(env);
+  })());
+}};
