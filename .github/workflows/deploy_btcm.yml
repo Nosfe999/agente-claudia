@@ -47,24 +47,29 @@ jobs:
               raise SystemExit("Cannot inspect existing pilot")
           bindings=payload["result"].get("bindings",[])
           plain={b["name"]:b.get("text","") for b in bindings if b.get("type")=="plain_text"}
-          if plain.get("ALERTS_ENABLED")=="true":
-              raise SystemExit("BTCm is actively delivering: coordinate cooldown migration before changing storage.")
-          if plain.get("ALERTS_ENABLED") not in (None,"false"):
+          mode=plain.get("ALERTS_ENABLED","false")
+          if mode not in ("true","false"):
               raise SystemExit("Unexpected delivery mode")
+          if mode=="true" and not any(b.get("name")=="NTFY_TOPIC" and b.get("type") in ("secret_text","plain_text") for b in bindings):
+              raise SystemExit("Active pilot has no NTFY_TOPIC binding; stopping safely")
+          old=[b for b in bindings if b.get("type")=="kv_namespace" and b.get("name") in ("MARKET_WATCH_STATE","LEGACY_MARKET_STATE")]
+          if len(old)!=1 or not old[0].get("namespace_id"):
+              raise SystemExit("Cannot identify existing KV history namespace safely")
           with open("wrangler.jsonc") as f:
               config=json.load(f)
           assert config["name"]==name and config["workers_dev"] is False
           assert "kv_namespaces" not in config
+          config["kv_namespaces"]=[{"binding":"LEGACY_MARKET_STATE","id":old[0]["namespace_id"]}]
           for key in ("MOVE_THRESHOLD_PCT","DIVERGENCE_THRESHOLD_PCT"):
               if key in plain:
                   value=float(plain[key])
                   if not 0<value<100:
                       raise SystemExit("Invalid existing threshold")
                   config["vars"][key]=plain[key]
-          config["vars"]["ALERTS_ENABLED"]="false"
+          config["vars"]["ALERTS_ENABLED"]=mode
           with open("wrangler.jsonc","w") as f:
               json.dump(config,f,indent=2)
-          print("Existing BTCm pilot verified. No change to alert mode or thresholds.")
+          print("Existing BTCm pilot verified. Existing alert mode and thresholds preserved. Legacy KV linked for read-only migration.")
           PY
       - name: Deploy BTCm only
         working-directory: ops/btc-fast-watch
