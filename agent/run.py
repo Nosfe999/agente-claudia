@@ -162,6 +162,9 @@ def price_job(ctx):
                     ctx.emit(asset, sig["kind"], sig["direction"], sig["severity"], sig["title"], sig["body"])
         except Exception as e:
             status[asset] = {"ok": False, "error": str(e)[:160]}
+            if asset in snaps:
+                snaps[asset]["stale"] = True
+                snaps[asset]["age_min"] = round(max(0, ctx.now - snaps[asset].get("ts", 0)) / 60, 1)
             log.warning("precio %s: %s", asset, e)
     ctx.market["snapshots"] = snaps
     ctx.market["price_status"] = status
@@ -494,7 +497,7 @@ def digest_news(ctx):
         pending.append({
             "asset": ",".join(detection["assets"]), "title": item["title"],
             "direction": "neutral", "severity": None, "evidence_verified": False,
-            "body": f"En revisión · {item['source']}",
+            "body": f"En revisión · {item['source']}", "link": item.get("link", ""), "source": item.get("source", ""),
         })
     return pending[:3] + news[:12 - len(pending[:3])]
 
@@ -786,6 +789,8 @@ def manual_report_job(ctx):
                   "verified": a.get("evidence_verified") is True}
                  for a in news],
         "structure_ts": int(ctx.st["last"].get("manual_structure", 0)),
+        "news_checked_ts": int(ctx.st["last"].get("noticias_fetch", 0)),
+        "source_status": ctx.market.get("news_sources", {}),
     }
 
 
