@@ -38,3 +38,27 @@ class ManualReportTests(unittest.TestCase):
         self.assertEqual(push.call_count, 2)
         self.assertEqual(ctx.pushes, 1)
         self.assertEqual(ctx.st["pending_news_push"], {})
+
+    def test_fed_cutover_is_explicit_and_publication_based(self):
+        from agent.verified_news import fed_owner
+        from datetime import datetime, timezone
+        cutoff = "2026-12-11T18:00:00Z"
+        ts = datetime(2026, 12, 11, 18, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(fed_owner(ts, ""), "github")
+        self.assertEqual(fed_owner(ts, "invalid"), "github")
+        self.assertEqual(fed_owner(ts-1, cutoff), "github")
+        self.assertEqual(fed_owner(ts, cutoff), "cloudflare")
+
+    def test_delegated_news_retains_evidence_without_push(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as directory, patch.object(run.config, "DATA_DIR", directory):
+            ctx = run.Ctx()
+            with patch.object(run.notify, "push") as push:
+                result = ctx.emit("BTC", "noticia", "neutral", 5, "test",
+                                  link="https://example.com", ts=ctx.now,
+                                  evidence={"delivery_owner": "cloudflare"},
+                                  delivery_owner="cloudflare")
+            push.assert_not_called()
+            self.assertFalse(result)
+            self.assertTrue(ctx.alerts[0]["evidence_verified"])
+            self.assertEqual(ctx.alerts[0]["delivery_owner"], "cloudflare")
