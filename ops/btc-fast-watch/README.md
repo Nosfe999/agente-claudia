@@ -16,13 +16,22 @@ Monitor experimental separado del agente principal. Lee precios públicos de Bin
 node --test worker.test.mjs
 ```
 
-## Activación aislada en Cloudflare
+## Almacenamiento y despliegue aislado
 
-1. Crear un namespace KV: `npx wrangler kv namespace create MARKET_WATCH_STATE`.
-2. Copiar el ID devuelto en `wrangler.jsonc` en `kv_namespaces[0].id`.
-3. Desde esta carpeta, autenticar Wrangler y desplegar: `npx wrangler login` y `npx wrangler deploy`.
-4. Guardar el tema ntfy: `npx wrangler secret put NTFY_TOPIC`.
-5. Dejarlo en observación con `ALERTS_ENABLED=false`; revisar los eventos y confirmar la entrega simulada.
-6. Para recibir avisos, cambiar `ALERTS_ENABLED` a `true` en `wrangler.jsonc` y volver a desplegar.
+El Worker consulta las tres fuentes cada minuto y conserva hasta 13 muestras (ventana
+de 12 minutos) en un Durable Object SQLite privado. Guarda también un máximo de tres
+marcas de cooldown. No usa Workers KV. Se estima 1.440 escrituras de historial/día
+más las de alertas, dentro del límite gratuito de 100.000 filas escritas/día.
+Las cuotas reales son compartidas en la cuenta; medir en Cloudflare.
 
-El Worker tiene nombre y configuración separados; no cambia el scheduler de Claudia ni sus workflows. El tema ntfy debe ser el mismo que ya está suscripto en Android o un tema de prueba separado.
+El workflow Deploy BTCm SQLite comprueba las pruebas y el Worker existente,
+preserva los umbrales y despliega únicamente si no está enviando alertas.
+La primera ejecución parte de historial vacío: necesita una base de 4–7 minutos
+para detectar movimientos de mercado. El namespace KV anterior no se elimina.
+No cambiar la modalidad de alertas durante la migración.
+No se garantiza entrega exactamente una vez si falla el almacenamiento tras ntfy.
+
+En Observability comprobar eventos btcm_tick, storage=durable-object-sqlite,
+sourceCount y errores de ejecución. Para activar avisos posteriormente se necesita
+confirmar la recepción y la coordinación de cooldown; el despliegue automático
+actual conserva el piloto en observación.

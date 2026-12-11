@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {analyze, check} from "./worker.mjs";
+import worker, {analyze, check, BTCMonitor} from "./worker.mjs";
 
 const t0 = Date.parse("2026-12-04T20:00:00Z");
 const venues = {binance: 50_000, coinbase: 50_020, kraken: 49_990};
@@ -92,3 +92,36 @@ test("fails closed when fewer than two exchange feeds answer", async () => {
   assert.equal(result.status, "insufficient_sources");
 });
 
+
+test("retains each minute, prunes rolling history and never needs Workers KV",async()=>{
+ const f=fixture(venues), data=new Map();
+ const store={get:async k=>data.get(k),put:async(k,v)=>data.set(k,v)};
+ delete f.env.MARKET_WATCH_STATE;
+ f.env.ALERTS_ENABLED="false";
+ for(let i=0;i<30;i++)await check(f.env,{now:t0+i*60_000,request:f.request,store});
+ const history=JSON.parse(data.get("btc-fast-watch:snapshots"));
+ assert.equal(history.length,13);
+ assert.equal(history[0].ts,t0+17*60_000);
+ assert.equal(history.at(-1).ts,t0+29*60_000);
+ assert.equal(data.size,1);
+});
+test("storage failure is visible and cannot reset history or send an alert",async()=>{
+ const f=fixture(prices);
+ const store={get:async()=>{throw Error("storage down")},put:async()=>assert.fail("must not write")};
+ await assert.rejects(check(f.env,{now:t0+5*60_000,request:f.request,store}),/No se pudo leer/);
+ assert.equal(f.requests.some(x=>x.url.includes("ntfy.sh")),false);
+});
+test("scheduled worker uses only its private Durable Object binding",async()=>{
+ let called=0;
+ const env={BTC_MONITOR:{idFromName:n=>{assert.equal(n,"btcm-v1");return n},get:()=>({fetch:async(u,o)=>{called++;assert.equal(o.method,"POST");return Response.json({status:"quiet"})}})}};
+ await worker.scheduled({},env);
+ assert.equal(called,1);
+});
+test("scheduled worker exposes internal storage failures",async()=>{
+ const env={BTC_MONITOR:{idFromName:n=>n,get:()=>({fetch:async()=>Response.json({status:"error"},{status:503})})}};
+ await assert.rejects(worker.scheduled({},env),/HTTP 503/);
+});
+test("Durable Object rejects unrelated routes",async()=>{
+ const monitor=new BTCMonitor({},{});
+ assert.equal((await monitor.fetch(new Request("https://btcm.internal/other"))).status,404);
+});
