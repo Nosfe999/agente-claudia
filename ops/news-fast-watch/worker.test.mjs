@@ -106,3 +106,38 @@ test("ECB official date, exact decision and observation-only delivery",async()=>
  const fetcher=async(u)=>{assert.notEqual(u,"https://ntfy.sh");return new Response(u===ecb?document:feed(ecb));};
  assert.deepEqual(await tick(s.env,fetcher,now,logger,"ecb"),{verified:1,sent:0});
 });
+
+test("macro observation validates source, freshness and publication time",async()=>{
+ const {macroCandidates,observeMacro}=await import("./macro.mjs");
+ const link="https://www.bls.gov/news.release/cpi.nr0.htm";
+ const rss=(u=link,date="Fri, 11 Dec 2026 18:00:00 GMT")=>'<rss><channel><item><title>Consumer Price Index</title><link>'+u+'</link><pubDate>'+date+'</pubDate></item></channel></rss>';
+ assert.equal(macroCandidates(rss(),"cpi",now)[0].kind,"CPI");
+ assert.equal(macroCandidates(rss(link,"Fri, 11 Dec 2026"),"cpi",now).length,0);
+ assert.equal(macroCandidates(rss(link,"Fri, 11 Dec 2026 15:00:00 GMT"),"cpi",now).length,0);
+ assert.equal(macroCandidates(rss("https://example.org/news.release/cpi.nr0.htm"),"cpi",now).length,0);
+ const s=setup(true),events=[];
+ const l={log(x){events.push(JSON.parse(x))}};
+ await observeMacro("cpi",s.env,async()=>rss(),now,l);
+ await observeMacro("cpi",s.env,async()=>rss(),now,l);
+ assert.equal(events.filter(x=>x.event==="macro_candidate_observed").length,1);
+ assert.equal(events[0].impactVerified,false);
+ assert.equal(s.posts(),0);
+});
+test("OFAC date-only notices remain documentary context",async()=>{
+ const {ofacCandidates,observeMacro}=await import("./macro.mjs");
+ const html='<a href="/recent-actions/20261211">Example action</a><a href="https://example.org/recent-actions/20261211">Other</a>';
+ assert.equal(ofacCandidates(html).length,1);
+ assert.throws(()=>ofacCandidates("<html>Access denied</html>"));
+ const s=setup(true),events=[];
+ await observeMacro("ofac",s.env,async()=>html,now,{log(x){events.push(JSON.parse(x))}});
+ assert.equal(events[0].publicationTimeVerified,false);
+ assert.equal(s.state.size,0);
+ assert.equal(s.posts(),0);
+});
+test("BEA and employment release allowlists reject unrelated reports",async()=>{
+ const {macroCandidates}=await import("./macro.mjs");
+ const rss=(title,link)=>'<rss><channel><item><title>'+title+'</title><link>'+link+'</link><pubDate>Fri, 11 Dec 2026 18:00:00 GMT</pubDate></item></channel></rss>';
+ assert.equal(macroCandidates(rss("Employment Situation","https://www.bls.gov/news.release/empsit.nr0.htm"),"nfp",now)[0].kind,"NFP");
+ assert.equal(macroCandidates(rss("Personal Income and Outlays","https://www.bea.gov/news/2026/personal-income-and-outlays"),"bea",now)[0].kind,"PCE");
+ assert.equal(macroCandidates(rss("GDP by County","https://www.bea.gov/news/2026/gdp-by-county"),"bea",now).length,0);
+});
