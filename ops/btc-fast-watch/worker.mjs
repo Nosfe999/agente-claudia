@@ -184,6 +184,38 @@ export async function check(env, {now = Date.now(), request = fetch, store = env
   return {status: "sent", events: eligible};
 }
 
+// Read-only migration bridge. Retain prior cooldowns throughout the overlap
+// window; after that, all valid cooldowns originate in SQLite.
+export async function migrationStore(storage, legacy, now=Date.now()) {
+  const marker="migration:started";
+  let started=await storage.get(marker);
+  if(!Number.isFinite(started)){
+    if(legacy && (await storage.get(STATE_KEY))==null){
+      try {
+        const old=await legacy.get(STATE_KEY);
+        if(old!=null){
+          const rows=JSON.parse(old);
+          if(Array.isArray(rows))await storage.put(STATE_KEY,JSON.stringify(rows.filter(x=>x&&Number.isFinite(x.ts)&&x.ts<=now&&now-x.ts<=HISTORY_MS&&x.venues)));
+        }
+      } catch(error) {
+        console.warn("BTCm legacy history unavailable; starting a new rolling window");
+      }
+    }
+    started=now;
+    await storage.put(marker,started);
+  }
+  return {
+    async get(key){
+      const current=await storage.get(key);
+      if(legacy && key.startsWith("alert:") && now-started<=35*60_000){
+        const old=await legacy.get(key);
+        return String(Math.max(Number(current)||0,Number(old)||0));
+      }
+      return current;
+    },
+    put:(key,value)=>storage.put(key,value)
+  };
+}
 // SQLite-backed Durable Object. The number of persistent keys is bounded:
 // one rolling history and at most three cooldowns. No Cloudflare Workers KV.
 export class BTCMonitor {
@@ -196,8 +228,9 @@ export class BTCMonitor {
     return this.ctx.blockConcurrencyWhile(async()=>{
       try {
         const storage=this.ctx.storage;
-        const store={get:key=>storage.get(key),put:(key,value)=>storage.put(key,value)};
-        const result=await check(this.env,{store});
+        const now=Date.now();
+        const store=await migrationStore(storage,this.env.LEGACY_MARKET_STATE,now);
+        const result=await check(this.env,{store,now});
         return Response.json(result);
       } catch(error) {
         console.error("BTC monitor cycle failed",String(error.message));
