@@ -1,0 +1,87 @@
+// Independent pilot: only verified, fresh Federal Reserve rate changes.
+const FEED = "https://www.federalreserve.gov/feeds/press_all.xml";
+const MAX_AGE = 120 * 60 * 1000;
+const PATH = /^\/newsevents\/pressreleases\/monetary(\d{8})[a-z]\.htm$/;
+const IMPACT = {
+  lower: "Si sorprende al mercado: USD podría debilitarse; oro y EUR/USD podrían subir. BTC, NASDAQ y SP500 dependen del apetito por riesgo.",
+  raise: "Si sorprende al mercado: USD podría fortalecerse; oro y EUR/USD podrían caer. BTC, NASDAQ y SP500 podrían sufrir presión."
+};
+function field(xml, tag) {
+  const m = xml.match(new RegExp("<"+tag+"(?:\\s[^>]*)?>([\\s\\S]*?)</"+tag+">","i"));
+  return m ? m[1].trim().replace(/^<!\[CDATA\[([\s\S]*?)\]\]>$/, "$1") : "";
+}
+export function candidates(xml, now) {
+  const out = [];
+  const seen = new Set();
+  for (const m of xml.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/gi)) {
+    const date = field(m[1], "pubDate");
+    const ts = Date.parse(date);
+    if (!date || !Number.isFinite(ts) || ts > now || now-ts > MAX_AGE) continue;
+    let u;
+    try { u = new URL(field(m[1], "link")); } catch { continue; }
+    const p = PATH.exec(u.pathname);
+    if (u.origin !== "https://www.federalreserve.gov" || u.username || u.password || !p) continue;
+    const ny = new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(ts);
+    const parts = Object.fromEntries(ny.map(x=>[x.type,x.value]));
+    if (parts.year+parts.month+parts.day !== p[1]) continue;
+    const url = u.origin+u.pathname;
+    if (seen.has(url)) continue;
+    seen.add(url);
+    out.push({url,ts});
+  }
+  return out.sort((a,b)=>b.ts-a.ts).slice(0,3);
+}
+export function decision(html) {
+  const text = html.replace(/<!--[\s\S]*?-->/g," ").replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi," ").replace(/<[^>]*>/g," ").replace(/&nbsp;|&#160;/g," ").replace(/\s+/g," ");
+  const matches = new Set([...text.matchAll(/\bthe committee decided to (lower|raise) the target range for the federal funds rate\b/gi)].map(x=>x[1].toLowerCase()));
+  return matches.size===1 ? [...matches][0] : null;
+}
+async function read(url, fetcher, maxBytes) {
+  const r = await fetcher(url,{redirect:"error",signal:AbortSignal.timeout(10000),headers:{"User-Agent":"Claudia news pilot/1.0","Cache-Control":"no-cache"}});
+  if (!r.ok) throw Error("HTTP "+r.status);
+  const reader=r.body.getReader(), decoder=new TextDecoder();
+  let size=0, text="";
+  try {
+    for (;;) {
+      const {done,value}=await reader.read();
+      if(done)break;
+      size+=value.byteLength;
+      if(size>maxBytes)throw Error("response too large");
+      text+=decoder.decode(value,{stream:true});
+    }
+    return text+decoder.decode();
+  } finally { await reader.cancel().catch(()=>{}); }
+}
+export async function tick(env, fetcher=fetch, now=Date.now(), logger=console) {
+  const active=env.ALERTS_ENABLED==="true";
+  if (!env.NEWS_STATE) throw Error("NEWS_STATE missing");
+  if (active&&!env.NTFY_TOPIC) throw Error("NTFY_TOPIC missing");
+  const xml=await read(FEED,fetcher,500000);
+  if(!/<rss\b/i.test(xml)||!/<channel\b/i.test(xml))throw Error("unsupported feed");
+  const found=candidates(xml,now);
+  let sent=0,verified=0,failed=0;
+  for(const e of found){
+    const key=(active?"sent:":"observed:")+e.url;
+    try{
+      if(await env.NEWS_STATE.get(key))continue;
+      const d=decision(await read(e.url,fetcher,1000000));
+      if(!d)continue;
+      verified++;
+      const title="Fed: "+(d==="lower"?"recorte":"suba")+" de tasa · 5/5";
+      if(active){
+        const headers={"Content-Type":"application/json"};
+        if(env.NTFY_TOKEN)headers.Authorization="Bearer "+env.NTFY_TOKEN;
+        const res=await fetcher("https://ntfy.sh",{method:"POST",headers,signal:AbortSignal.timeout(10000),body:JSON.stringify({topic:env.NTFY_TOPIC,title,message:"BTC · XAUUSD · EURUSD · NASDAQ · SP500\n"+IMPACT[d]+"\nFuente oficial: "+e.url,priority:5,tags:["warning"],click:e.url})});
+        if(!res.ok)throw Error("ntfy HTTP "+res.status);
+        sent++;
+      }
+      // Mark only after acceptance; a crash between push and KV write may duplicate.
+      await env.NEWS_STATE.put(key,String(now),{expirationTtl:86400});
+      logger.log(JSON.stringify({event:active?"accepted":"verified_dry_run",url:e.url,publicationAgeSeconds:Math.round((now-e.ts)/1000)}));
+    }catch(err){failed++;logger.error(JSON.stringify({event:"candidate_failed",url:e.url,error:String(err.message)}));}
+  }
+  logger.log(JSON.stringify({event:"news_tick",candidates:found.length,verified,sent,failed,active}));
+  if(failed)throw Error("candidate failure; retry on next cron");
+  return {verified,sent};
+}
+export default {async scheduled(_event,env,ctx){ctx.waitUntil(tick(env));}};
