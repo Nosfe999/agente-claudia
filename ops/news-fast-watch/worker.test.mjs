@@ -46,3 +46,16 @@ test("retry on ntfy failure, persist only after acceptance",async()=>{
  await tick(s.env,s.fetcher,now,logger);
  assert.equal(s.posts(),2);
 });
+
+test("Cloudflare-compatible redirect mode rejects redirects without following them",async()=>{
+ const s=setup(false);
+ let calls=0;
+ const redirecting=async(u,opts)=>{
+  calls++;
+  assert.equal(opts.redirect,"manual");
+  return new Response(null,{status:302,headers:{Location:"https://example.org/"}});
+ };
+ await assert.rejects(tick(s.env,redirecting,now,logger),/Redirect refused: HTTP 302/);
+ assert.equal(calls,1);
+ assert.equal(s.state.size,0);
+});
