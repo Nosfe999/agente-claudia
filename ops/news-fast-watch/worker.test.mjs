@@ -1,0 +1,48 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {candidates,decision,tick} from "./worker.mjs";
+const now=Date.parse("2026-12-11T18:05:00Z");
+const url="https://www.federalreserve.gov/newsevents/pressreleases/monetary20261211a.htm";
+const feed=(link=url,date="Fri, 11 Dec 2026 18:00:00 GMT")=>'<rss><channel><item><link>'+link+'</link><pubDate>'+date+'</pubDate></item></channel></rss>';
+const html="<p>The Committee decided to lower the target range for the federal funds rate.</p>";
+const logger={log(){},error(){}};
+test("fresh official release only",()=>{
+ assert.deepEqual(candidates(feed(),now),[{url,ts:now-300000}]);
+ assert.equal(candidates(feed("https://example.org/newsevents/pressreleases/monetary20261211a.htm"),now).length,0);
+ assert.equal(candidates(feed(url,"Fri, 11 Dec 2026 14:00:00 GMT"),now).length,0);
+ assert.equal(candidates(feed(url,"Fri, 11 Dec 2026 19:00:00 GMT"),now).length,0);
+ assert.equal(candidates(feed(url,"Fri, 10 Dec 2026 18:00:00 GMT"),now).length,0);
+});
+test("document confirmation and ambiguous or script text rejection",()=>{
+ assert.equal(decision(html),"lower");
+ assert.equal(decision(html.replace("lower","raise")),"raise");
+ assert.equal(decision("<script>"+html+"</script>"),null);
+ assert.equal(decision(html+html.replace("lower","raise")),null);
+ assert.equal(decision("The Committee may lower rates."),null);
+});
+function setup(active,fail=false){
+ const state=new Map(); let posts=0;
+ const env={ALERTS_ENABLED:String(active),NTFY_TOPIC:"mock-topic",NEWS_STATE:{get:async k=>state.get(k),put:async(k,v)=>state.set(k,v)}};
+ const fetcher=async(u,opts)=>{
+  if(u==="https://ntfy.sh"){posts++;assert.equal(opts.method,"POST");return new Response(null,{status:fail&&posts===1?503:200});}
+  return new Response(u===url?html:feed());
+ };
+ return {env,fetcher,state,posts:()=>posts};
+}
+test("dry run never sends and does not suppress later live event",async()=>{
+ const s=setup(false);
+ assert.deepEqual(await tick(s.env,s.fetcher,now,logger),{verified:1,sent:0});
+ assert.equal(s.posts(),0);
+ s.env.ALERTS_ENABLED="true";
+ await tick(s.env,s.fetcher,now,logger);
+ await tick(s.env,s.fetcher,now,logger);
+ assert.equal(s.posts(),1);
+});
+test("retry on ntfy failure, persist only after acceptance",async()=>{
+ const s=setup(true,true);
+ await assert.rejects(tick(s.env,s.fetcher,now,logger));
+ assert.equal(s.state.size,0);
+ await tick(s.env,s.fetcher,now,logger);
+ await tick(s.env,s.fetcher,now,logger);
+ assert.equal(s.posts(),2);
+});
