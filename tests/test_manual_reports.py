@@ -62,3 +62,23 @@ class ManualReportTests(unittest.TestCase):
             self.assertFalse(result)
             self.assertTrue(ctx.alerts[0]["evidence_verified"])
             self.assertEqual(ctx.alerts[0]["delivery_owner"], "cloudflare")
+
+    def test_retired_openrouter_model_rediscovery(self):
+        from agent import llm
+        with patch.object(run.config, "OPENROUTER_MODEL", "retired:free"), \
+             patch.object(llm, "_discover_compat", return_value=["replacement:free"]), \
+             patch.object(llm, "_chat", side_effect=[FileNotFoundError("410"), "ok"]) as chat, \
+             patch.object(llm.time, "sleep"):
+            state = {}
+            self.assertEqual(llm._call_compat("openrouter", state, "s", "u", False, 10), "ok")
+            self.assertEqual(state["models"]["openrouter"], "replacement:free")
+            self.assertEqual(chat.call_count, 2)
+
+    def test_paid_fixed_openrouter_model_is_not_called(self):
+        from agent import llm
+        with patch.object(run.config, "OPENROUTER_MODEL", "paid/model"), \
+             patch.object(llm, "_discover_compat", return_value=["replacement:free"]), \
+             patch.object(llm, "_chat", return_value="ok") as chat, \
+             patch.object(llm.time, "sleep"):
+            self.assertEqual(llm._call_compat("openrouter", {}, "s", "u", False, 10), "ok")
+            self.assertEqual(chat.call_args.args[1], "replacement:free")
