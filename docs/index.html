@@ -67,7 +67,7 @@ const pct=v=>`<span class="${v>=0?'up':'dn'}">${v>=0?'+':''}${v.toFixed(2)}%</sp
 const mins=m=>m==null?'':m<60?m+' min':Math.floor(m/60)+' h '+(m%60)+' min';
 
 function nav(){
-  $('#nav').innerHTML=TABS.map(([k,i,n])=>`<button data-k="${k}" class="${k===tab?'on':''}"><b>${i}</b>${n}</button>`).join('');
+  $('#nav').innerHTML=TABS.map(([k,i,n])=>`<button data-k="${k}" class="${(k===tab||(k==='sess'&&tab==='report'))?'on':''}"><b>${i}</b>${n}</button>`).join('');
   $('#nav').onclick=e=>{const b=e.target.closest('button');if(b){tab=b.dataset.k;render()}};
 }
 async function render(){
@@ -78,7 +78,7 @@ async function render(){
 function closedBanner(){
   if(!H||!H.market_closed||!H.reopen_ts||H.reopen_ts*1000<Date.now())return '';
   const btc=H.btc_push!==false?' BTC sigue operando y mantiene sus avisos.':'';
-  return `<div class="banner">🌙 Mercado cerrado por fin de semana: no se envían notificaciones de oro, EUR/USD, Nasdaq ni S&amp;P 500 hasta la apertura de Asia (${fmtT(H.reopen_ts)}, tu hora).${btc}${H.muted?` Alertas guardadas sin notificar en el último ciclo: ${H.muted}.`:''}</div>`;
+  return `<div class="banner">🌙 Mercado cerrado por fin de semana: las señales ordinarias de oro, EUR/USD, Nasdaq ni S&amp;P 500 se silencian hasta la apertura de Asia; las noticias de alto impacto pueden avisar (${fmtT(H.reopen_ts)}, tu hora).${btc}${H.muted?` Alertas guardadas sin notificar en el último ciclo: ${H.muted}.`:''}</div>`;
 }
 function staleBanner(){
   if(!H)return '';
@@ -148,8 +148,44 @@ const views={
   const row=x=>`<div class="card row"><b>${esc(x.name)}</b><span class="${x.open?'up':'mut'}">${x.open?`ABIERTA · cierra ${esc(x.at)} (${mins(x.minsLeft)})`:`abre ${esc(x.at)} (en ${mins(x.minsTo)})`}</span></div>`;
   $('#m').innerHTML=`<div class="card row"><span>Tu zona</span><b>${esc(TZ)}</b></div>
    <div class="card row"><span>Forex</span><b class="${d.forexOpen?'up':'dn'}">${d.forexOpen?'Abierto':'Cerrado'}</b></div>
+   <div class="card"><button class="btn" id="manualreport" style="width:100%">Solicitar informe de sesión</button><div class="mut" style="margin-top:6px">Sin notificaciones programadas de informes.</div></div>
    <h3 class="mut" style="margin:10px 0 6px">Sesiones</h3>${d.sessions.map(row).join('')}
    <h3 class="mut" style="margin:10px 0 6px">Ventanas de seguimiento</h3>${d.killzones.map(row).join('')}`;
+  $('#manualreport').onclick=()=>{tab='report';render()};
+ },
+ async report(){
+  $('#m').innerHTML=`<div class="card"><b>Informe bajo demanda</b>
+    <label for="report-session" style="display:block;margin-top:8px">Sesión</label>
+    <select id="report-session"><option value="asia">Asia</option><option value="lon">Londres</option><option value="ny">Nueva York</option></select>
+    <button id="report-go" class="btn" style="width:100%">Generar informe</button>
+    <p class="mut" style="margin-top:8px">Consulta el último análisis disponible; no inicia una búsqueda nueva ni envía una notificación.</p></div><div id="report-out" aria-live="polite"></div>`;
+  const btn=$('#report-go'),out=$('#report-out'),sel=$('#report-session');
+  btn.onclick=async()=>{
+   const key=sel.value,name=sel.options[sel.selectedIndex].text;
+   btn.disabled=true;sel.disabled=true;out.textContent='Consultando datos…';
+   try{
+    const m=await data('market.json'),r=m.manual_report;
+    if(!r||!r.generated_ts||!r.text)throw new Error('Informe todavía no disponible. El agente debe completar un ciclo con la nueva versión.');
+    const age=Math.max(0,Math.round((Date.now()/1000-r.generated_ts)/60));
+    const levels=Object.entries(m.snapshots||{}).map(([asset,x])=>{
+     const lo=x[key+'_l'],hi=x[key+'_h'];
+     return `<div class="row"><b>${esc(asset)}</b><span>${Number.isFinite(lo)&&Number.isFinite(hi)?esc(lo+' – '+hi):'No disponible'}</span></div>`;
+    }).join('');
+    const sources=(r.news||[]).map(x=>{
+      const l=safeUrl(x.link);
+      return `<div style="margin-top:8px"><b>${esc(x.asset)}</b> · ${x.verified?'verificada':'sin verificación'}<br>${l?`<a href="${esc(l)}" target="_blank" rel="noopener">${esc(x.title)}</a>`:esc(x.title)}<div class="mut">${esc(x.source||'')}</div></div>`;
+    }).join('');
+    const now=Date.now()/1000;
+    const events=(m.calendar||[]).filter(e=>e.ts>=now&&e.ts<=now+12*3600).map(e=>`<div style="margin-top:8px">${esc(fmtT(e.ts))} · ${esc(e.country)} · ${esc(e.title)}<div class="mut">Previo ${esc(e.previous||'–')} · Pronóstico ${esc(e.forecast||'–')}</div></div>`).join('');
+    out.innerHTML=`<div class="card"><b>Informe · ${esc(name)}</b><div class="mut">Datos del ${esc(fmtT(r.generated_ts))} · hace ${age} min · análisis por reglas</div>
+      ${age>15?'<div class="banner">Datos atrasados: no interpretar el informe como información actual.</div>':''}
+      <pre style="margin-top:8px">${esc(r.text)}</pre></div>
+      <div class="card"><b>Rango de sesión disponible en los datos</b>${levels||'<p class="mut">Sin precios.</p>'}<p class="mut">Observar barrido, rechazo y retorno al rango; confirmar con tu gráfico.</p></div>
+      <div class="card"><b>Noticias y evidencia</b>${sources||'<p class="mut">No hay noticias clasificadas en la ventana analizada.</p>'}</div>
+      <div class="card"><b>Agenda · próximas 12 horas</b>${events||'<p class="mut">Sin eventos registrados.</p>'}</div>`;
+   }catch(e){out.innerHTML=`<div class="card dn">${esc(e.message)}</div>`;}
+   finally{btn.disabled=false;sel.disabled=false;}
+  };
  },
  async risk(){
   $('#m').innerHTML=`<div class="card"><div class="grid2">
