@@ -1,0 +1,71 @@
+name: Deploy BTCm SQLite
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ops/btc-fast-watch/**'
+      - '.github/workflows/deploy_btcm.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: deploy-btcm
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Regression tests
+        run: node --test ops/btc-fast-watch/worker.test.mjs
+      - name: Verify existing pilot and preserve thresholds
+        working-directory: ops/btc-fast-watch
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          token=os.environ["CLOUDFLARE_API_TOKEN"]
+          account=os.environ["CLOUDFLARE_ACCOUNT_ID"]
+          if not token or not account:
+              raise SystemExit("Cloudflare secrets missing")
+          name="claudia-btc-fast-watch-pilot"
+          url=f"https://api.cloudflare.com/client/v4/accounts/{account}/workers/scripts/{name}/settings"
+          req=urllib.request.Request(url,headers={"Authorization":"Bearer "+token})
+          try:
+              with urllib.request.urlopen(req,timeout=25) as response:
+                  payload=json.load(response)
+          except urllib.error.HTTPError as e:
+              raise SystemExit(f"Cannot inspect existing pilot: HTTP {e.code}") from None
+          if not payload.get("success"):
+              raise SystemExit("Cannot inspect existing pilot")
+          bindings=payload["result"].get("bindings",[])
+          plain={b["name"]:b.get("text","") for b in bindings if b.get("type")=="plain_text"}
+          if plain.get("ALERTS_ENABLED")=="true":
+              raise SystemExit("BTCm is actively delivering: coordinate cooldown migration before changing storage.")
+          if plain.get("ALERTS_ENABLED") not in (None,"false"):
+              raise SystemExit("Unexpected delivery mode")
+          with open("wrangler.jsonc") as f:
+              config=json.load(f)
+          assert config["name"]==name and config["workers_dev"] is False
+          assert "kv_namespaces" not in config
+          for key in ("MOVE_THRESHOLD_PCT","DIVERGENCE_THRESHOLD_PCT"):
+              if key in plain:
+                  value=float(plain[key])
+                  if not 0<value<100:
+                      raise SystemExit("Invalid existing threshold")
+                  config["vars"][key]=plain[key]
+          config["vars"]["ALERTS_ENABLED"]="false"
+          with open("wrangler.jsonc","w") as f:
+              json.dump(config,f,indent=2)
+          print("Existing BTCm pilot verified. No change to alert mode or thresholds.")
+          PY
+      - name: Deploy BTCm only
+        working-directory: ops/btc-fast-watch
+        run: npx --yes wrangler@4 deploy --config wrangler.jsonc
