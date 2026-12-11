@@ -167,6 +167,9 @@ const views={
     const m=await data('market.json'),r=m.manual_report;
     if(!r||!r.generated_ts||!r.text)throw new Error('Informe todavía no disponible. El agente debe completar un ciclo con la nueva versión.');
     const age=Math.max(0,Math.round((Date.now()/1000-r.generated_ts)/60));
+    const newsAge=r.news_checked_ts?Math.max(0,Math.round((Date.now()/1000-r.news_checked_ts)/60)):null;
+    const coverage=r.source_status||{};
+    const staleAssets=Object.entries(m.snapshots||{}).filter(([a,x])=>x.stale||!x.ts||(Date.now()/1000-x.ts)>180*60).map(([a])=>a);
     const levels=Object.entries(m.snapshots||{}).map(([asset,x])=>{
      const lo=x[key+'_l'],hi=x[key+'_h'];
      return `<div class="row"><b>${esc(asset)}</b><span>${Number.isFinite(lo)&&Number.isFinite(hi)?esc(lo+' – '+hi):'No disponible'}</span></div>`;
@@ -179,6 +182,8 @@ const views={
     const events=(m.calendar||[]).filter(e=>e.ts>=now&&e.ts<=now+12*3600).map(e=>`<div style="margin-top:8px">${esc(fmtT(e.ts))} · ${esc(e.country)} · ${esc(e.title)}<div class="mut">Previo ${esc(e.previous||'–')} · Pronóstico ${esc(e.forecast||'–')}</div></div>`).join('');
     out.innerHTML=`<div class="card"><b>Informe · ${esc(name)}</b><div class="mut">Datos del ${esc(fmtT(r.generated_ts))} · hace ${age} min · análisis por reglas</div>
       ${age>15?'<div class="banner">Datos atrasados: no interpretar el informe como información actual.</div>':''}
+      <div class="mut">Noticias: ${newsAge===null?'sin fecha':newsAge+' min desde última consulta'} · Fuentes: ${coverage.ok??'–'}/${coverage.total??'–'}</div>
+      ${staleAssets.length?`<div class="banner">Precios atrasados/no disponibles: ${esc(staleAssets.join(', '))}. No usar sus niveles como vigentes.</div>`:''}
       <pre style="margin-top:8px">${esc(r.text)}</pre></div>
       <div class="card"><b>Rango de sesión disponible en los datos</b>${levels||'<p class="mut">Sin precios.</p>'}<p class="mut">Observar barrido, rechazo y retorno al rango; confirmar con tu gráfico.</p></div>
       <div class="card"><b>Noticias y evidencia</b>${sources||'<p class="mut">No hay noticias clasificadas en la ventana analizada.</p>'}</div>
