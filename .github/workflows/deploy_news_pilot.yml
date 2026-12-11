@@ -1,0 +1,114 @@
+name: Deploy news pilot (observation only)
+on:
+  push:
+    branches: [feature/manual-session-reports]
+    paths:
+      - '.github/workflows/deploy_news_pilot.yml'
+      - 'ops/news-fast-watch/**'
+  workflow_dispatch:
+    inputs:
+      delivery_test:
+        description: 'Send one explicitly labelled Android delivery test'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-claudia-news-pilot
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/feature/manual-session-reports'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check credentials without exposing values
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::Configure CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID as repository Actions secrets."
+            exit 1
+          fi
+      - name: Test pilot
+        run: node --test ops/news-fast-watch/worker.test.mjs
+      - name: Provision dedicated KV and enforce observation-only configuration
+        working-directory: ops/news-fast-watch
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request, urllib.error
+          account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
+          token = os.environ["CLOUDFLARE_API_TOKEN"]
+          base = f"https://api.cloudflare.com/client/v4/accounts/{account}/storage/kv/namespaces"
+          title = "claudia-news-fast-watch-NEWS_STATE"
+          def request(url, data=None):
+              req = urllib.request.Request(url, data=None if data is None else json.dumps(data).encode(),
+                  headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=25) as res:
+                      payload = json.load(res)
+              except urllib.error.HTTPError as e:
+                  raise SystemExit(f"Cloudflare KV API returned HTTP {e.code}; verify token permissions.") from None
+              if not payload.get("success"):
+                  raise SystemExit("Cloudflare KV API reported failure.")
+              return payload
+          matches = []
+          page = 1
+          while True:
+              result = request(base + f"?page={page}&per_page=100")
+              rows = result["result"]
+              matches.extend(x for x in rows if x["title"] == title)
+              if page >= (result.get("result_info", {}).get("total_pages") or 1):
+                  break
+              page += 1
+          if len(matches) > 1:
+              raise SystemExit("Multiple namespaces with the pilot title; resolve manually.")
+          namespace = matches[0] if matches else request(base, {"title": title})["result"]
+          with open("wrangler.jsonc", encoding="utf-8") as f:
+              config = json.load(f)
+          assert config["name"] == "claudia-news-fast-watch"
+          assert config["vars"]["ALERTS_ENABLED"] == "false"
+          assert config["workers_dev"] is False
+          config["kv_namespaces"] = [{"binding": "NEWS_STATE", "id": namespace["id"]}]
+          with open("wrangler.jsonc", "w", encoding="utf-8") as f:
+              json.dump(config, f, indent=2)
+          print("Dedicated pilot KV configured; alert delivery disabled.")
+          PY
+      - name: Configure delivery test secrets
+        if: github.event_name == 'workflow_dispatch' && inputs.delivery_test == true
+        working-directory: ops/news-fast-watch
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+        run: |
+          if [ -z "$NTFY_TOPIC" ]; then
+            echo "::error::NTFY_TOPIC is missing; configure it in repository Actions secrets."
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, os
+          with open("test-secrets.json", "w") as f:
+              json.dump({"NTFY_TOPIC": os.environ["NTFY_TOPIC"], "NTFY_TOKEN": os.environ.get("NTFY_TOKEN", "")}, f)
+          PY
+          trap 'rm -f test-secrets.json' EXIT
+          npx --yes wrangler@4 secret bulk test-secrets.json --config wrangler.jsonc
+          python3 - <<'PY'
+          import json,time,os
+          with open("wrangler.jsonc") as f:
+              config=json.load(f)
+          config["vars"]["DELIVERY_TEST_ID"]="test-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]
+          config["vars"]["DELIVERY_TEST_EXPIRES_MS"]=str(int(time.time()*1000)+10*60*1000)
+          with open("wrangler.jsonc","w") as f:
+              json.dump(config,f,indent=2)
+          PY
+      - name: Deploy observation-only Worker
+        working-directory: ops/news-fast-watch
+        run: npx --yes wrangler@4 deploy --config wrangler.jsonc
