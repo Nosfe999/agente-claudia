@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import worker, {analyze, check, BTCMonitor} from "./worker.mjs";
+import worker, {analyze, check, BTCMonitor, migrationStore} from "./worker.mjs";
 
 const t0 = Date.parse("2026-12-04T20:00:00Z");
 const venues = {binance: 50_000, coinbase: 50_020, kraken: 49_990};
@@ -124,4 +124,25 @@ test("scheduled worker exposes internal storage failures",async()=>{
 test("Durable Object rejects unrelated routes",async()=>{
  const monitor=new BTCMonitor({},{});
  assert.equal((await monitor.fetch(new Request("https://btcm.internal/other"))).status,404);
+});
+
+test("live migration preserves recent prices and cooldown without writing legacy KV",async()=>{
+ const f=fixture(prices), data=new Map(), now=t0+5*60_000;
+ f.state.set("alert:market-bajista",String(now/1000-120));
+ const legacy={get:async k=>f.state.get(k),put:async()=>assert.fail("legacy writes forbidden")};
+ const storage={get:async k=>data.get(k),put:async(k,v)=>data.set(k,v)};
+ const store=await migrationStore(storage,legacy,now);
+ assert.equal((await check(f.env,{now,request:f.request,store})).status,"cooldown");
+ assert.equal(JSON.parse(data.get("btc-fast-watch:snapshots")).length,2);
+ assert.equal(f.requests.some(x=>x.url.includes("ntfy.sh")),false);
+ const later=await migrationStore(storage,{get:async()=>assert.fail("expired bridge must not read")},now+36*60_000);
+ assert.equal(await later.get("alert:market-bajista"),undefined);
+});
+test("migration retains latest of legacy and SQLite cooldowns",async()=>{
+ const data=new Map([["migration:started",t0],["alert:market-alcista","123"]]);
+ const storage={get:async k=>data.get(k),put:async(k,v)=>data.set(k,v)};
+ const store=await migrationStore(storage,{get:async()=>"456"},t0+60_000);
+ assert.equal(await store.get("alert:market-alcista"),"456");
+ await store.put("alert:market-alcista","789");
+ assert.equal(await store.get("alert:market-alcista"),"789");
 });

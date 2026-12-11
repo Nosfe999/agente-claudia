@@ -20,18 +20,18 @@ node --test worker.test.mjs
 
 El Worker consulta las tres fuentes cada minuto y conserva hasta 13 muestras (ventana
 de 12 minutos) en un Durable Object SQLite privado. Guarda también un máximo de tres
-marcas de cooldown. No usa Workers KV. Se estima 1.440 escrituras de historial/día
+marcas de cooldown. No realiza escrituras en Workers KV. Durante la migración consulta el KV anterior solo para lectura. Se estima 1.440 escrituras de historial/día
 más las de alertas, dentro del límite gratuito de 100.000 filas escritas/día.
 Las cuotas reales son compartidas en la cuenta; medir en Cloudflare.
 
 El workflow Deploy BTCm SQLite comprueba las pruebas y el Worker existente,
-preserva los umbrales y despliega únicamente si no está enviando alertas.
-La primera ejecución parte de historial vacío: necesita una base de 4–7 minutos
-para detectar movimientos de mercado. El namespace KV anterior no se elimina.
-No cambiar la modalidad de alertas durante la migración.
+preserva los umbrales y el modo de alertas existente. Importa el historial reciente
+si está disponible y consulta las marcas de cooldown anteriores durante 35 minutos.
+Si no hay historial recuperable, necesita 4–7 minutos para una nueva base.
+El namespace KV anterior no se elimina. No cambiar el modo durante la migración.
 No se garantiza entrega exactamente una vez si falla el almacenamiento tras ntfy.
 
 En Observability comprobar eventos btcm_tick, storage=durable-object-sqlite,
-sourceCount y errores de ejecución. Para activar avisos posteriormente se necesita
-confirmar la recepción y la coordinación de cooldown; el despliegue automático
-actual conserva el piloto en observación.
+sourceCount y errores de ejecución. El despliegue conserva el estado activo/inactivo configurado anteriormente.
+Las lecturas de KV son eventualmente consistentes; durante el cambio no existe
+garantía de cero duplicados si una ejecución de la versión anterior sigue en curso.
