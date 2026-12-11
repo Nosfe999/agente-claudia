@@ -85,14 +85,16 @@ class Ctx:
         return any(a != "BTC" or not config.WEEKEND_BTC_PUSH for a in asset.split(","))
 
     def emit(self, asset, kind, direction, severity, title, body="", link="", source="", by="reglas",
-             ts=None, dated=True, fresh=True, push_eligible=True, evidence=None):
+             ts=None, dated=True, fresh=True, push_eligible=True, evidence=None, delivery_owner="github"):
         pushed = False
         # push inmediato solo si el hecho es reciente (<= NEWS_PUSH_MAX_AGE_MIN, fecha real del feed y la IA no lo ve como viejo)
         recent = (kind != "noticia" or (dated and fresh and ts is not None
                   and 0 <= self.now - ts <= config.NEWS_PUSH_MAX_AGE_MIN * 60))
         news_push = (kind == "noticia" and push_eligible and recent and config.NEWS_PUSH and severity >= config.NEWS_PUSH_MIN_SEV
                      and not (by == "reglas-ia" and self.fallback_pushes >= config.MAX_FALLBACK_PUSH))
-        if news_push:  # excepción: noticia de alto impacto => push inmediato, a cualquier hora (incluso con el mercado cerrado)
+        if delivery_owner != "github":
+            pass  # verified context remains visible; another owner handles delivery
+        elif news_push:  # excepción: noticia de alto impacto => push inmediato, a cualquier hora (incluso con el mercado cerrado)
             pushed = notify.push(f"{EMOJI.get(direction, '⚪')} {asset} {direction} · {severity}/5"[:120], body or title,
                                  priority=severity, tags=[TAG.get(direction, "warning")], click=link)
             self.pushes += pushed
@@ -196,14 +198,15 @@ def verified_news_job(ctx, items):
                 continue
             body = (f"{event['title']} · Fed · {published:%d/%m %H:%M %Z}\n"
                     f"Impacto posible: {event['impact']}")
-            evidence = {"document_sha256": event["sha256"], "verified_ts": int(detected)}
+            owner = verified_news.fed_owner(event["published_ts"], config.FED_CUTOVER_UTC)
+            evidence = {"document_sha256": event["sha256"], "verified_ts": int(detected), "delivery_owner": owner}
             ctx.alerts = [a for a in ctx.alerts if not (
                 a.get("kind") == "noticia" and a.get("link") == url and a.get("document_sha256")
             )]
             pushed = ctx.emit(
                 ",".join(config.ASSETS), "noticia", "neutral", 5, event["title"], body,
                 url, "Federal Reserve", by="documento oficial", ts=event["published_ts"],
-                evidence=evidence,
+                evidence=evidence, delivery_owner=owner,
             )
             if pushed:
                 accepted_at = int(ctx.clock())
