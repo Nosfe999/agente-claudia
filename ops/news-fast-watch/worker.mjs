@@ -37,7 +37,8 @@ export function decision(html) {
   return matches.size===1 ? [...matches][0] : null;
 }
 async function read(url, fetcher, maxBytes) {
-  const r = await fetcher(url,{redirect:"error",signal:AbortSignal.timeout(10000),headers:{"User-Agent":"Claudia news pilot/1.0","Cache-Control":"no-cache"}});
+  const r = await fetcher(url,{redirect:"manual",signal:AbortSignal.timeout(10000),headers:{"User-Agent":"Claudia news pilot/1.0","Cache-Control":"no-cache"}});
+  if (r.status >= 300 && r.status < 400) throw Error("Redirect refused: HTTP "+r.status);
   if (!r.ok) throw Error("HTTP "+r.status);
   const reader=r.body.getReader(), decoder=new TextDecoder();
   let size=0, text="";
@@ -71,7 +72,7 @@ export async function tick(env, fetcher=fetch, now=Date.now(), logger=console) {
       if(active){
         const headers={"Content-Type":"application/json"};
         if(env.NTFY_TOKEN)headers.Authorization="Bearer "+env.NTFY_TOKEN;
-        const res=await fetcher("https://ntfy.sh",{method:"POST",headers,signal:AbortSignal.timeout(10000),body:JSON.stringify({topic:env.NTFY_TOPIC,title,message:"BTC · XAUUSD · EURUSD · NASDAQ · SP500\n"+IMPACT[d]+"\nFuente oficial: "+e.url,priority:5,tags:["warning"],click:e.url})});
+        const res=await fetcher("https://ntfy.sh",{method:"POST",redirect:"manual",headers,signal:AbortSignal.timeout(10000),body:JSON.stringify({topic:env.NTFY_TOPIC,title,message:"BTC · XAUUSD · EURUSD · NASDAQ · SP500\n"+IMPACT[d]+"\nFuente oficial: "+e.url,priority:5,tags:["warning"],click:e.url})});
         if(!res.ok)throw Error("ntfy HTTP "+res.status);
         sent++;
       }
