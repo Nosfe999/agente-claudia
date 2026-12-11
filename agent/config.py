@@ -56,6 +56,8 @@ DIGEST_ONLY = _i("DIGEST_ONLY", 1)
 MANUAL_SESSION_REPORTS = _i("MANUAL_SESSION_REPORTS", 1)
 # Excepción al modo resumen: noticia de alto impacto en cualquier activo => push inmediato (0 = apagado).
 NEWS_PUSH = _i("NEWS_PUSH", 1)
+# Empty until both emitters have been coordinated and the cutover is explicitly approved.
+FED_CUTOVER_UTC = _s("FED_CUTOVER_UTC")
 NEWS_PUSH_MIN_SEV = _i("NEWS_PUSH_MIN_SEV", 4)  # severidad mínima (1-5) para ese push inmediato
 NEWS_PUSH_MAX_AGE_MIN = _i("NEWS_PUSH_MAX_AGE_MIN", 120)  # el push inmediato solo si el hecho ocurrió hace <= N min
 DIGEST_NEWS_H = _i("DIGEST_NEWS_H", 10)              # horas de noticias que entran al resumen
