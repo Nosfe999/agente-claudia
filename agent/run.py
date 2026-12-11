@@ -98,7 +98,7 @@ class Ctx:
             self.pushes += pushed
             if by == "reglas-ia":
                 self.fallback_pushes += 1
-        elif config.DIGEST_ONLY or (kind == "noticia" and (not push_eligible or evidence)):
+        elif config.MANUAL_SESSION_REPORTS or config.DIGEST_ONLY or (kind == "noticia" and (not push_eligible or evidence)):
             pass  # modo resumen: la alerta solo se guarda; el aviso va en el resumen de la killzone
         elif severity >= config.MIN_SEVERITY and self._muted(asset):
             self.muted += 1
@@ -738,6 +738,24 @@ def digest_job(ctx, fast=False):
         log.exception("registro de aciertos")
 
 
+def manual_report_job(ctx):
+    """Publish a read-only snapshot for the PWA; never push or create scorecard trades."""
+    last = ctx.st["last"].get("manual_structure", 0)
+    if not ctx.market.get("structure") or ctx.now - last >= 1800:
+        structure_job(ctx)
+        ctx.st["last"]["manual_structure"] = ctx.now
+    news = digest_news(ctx)
+    ctx.market["manual_report"] = {
+        "generated_ts": int(ctx.clock()),
+        "text": fallback_digest(ctx),
+        "news": [{"asset": a["asset"], "title": a["title"],
+                  "link": a.get("link", ""), "source": a.get("source", ""),
+                  "verified": a.get("evidence_verified") is True}
+                 for a in news],
+        "structure_ts": int(ctx.st["last"].get("manual_structure", 0)),
+    }
+
+
 def audit_digest_windows(ctx):
     """Report recent missed deadlines even when no runner started during the window."""
     history = ctx.st.setdefault("digest_windows", {})
@@ -788,26 +806,34 @@ def briefing_job(ctx):
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     ctx = Ctx()
-    window = sessions.due_window(ctx.clock())
-    if window and window.reference.timestamp() - ctx.clock() < 180:
-        job(ctx, "resumen", lambda: digest_job(ctx, fast=True))
+    if config.MANUAL_SESSION_REPORTS:
+        # Critical news is processed before slower market/context jobs.
+        job(ctx, "noticias", lambda: news_job(ctx))
+    else:
+        window = sessions.due_window(ctx.clock())
+        if window and window.reference.timestamp() - ctx.clock() < 180:
+            job(ctx, "resumen", lambda: digest_job(ctx, fast=True))
     job(ctx, "precios", lambda: price_job(ctx))
-    window = sessions.due_window(ctx.clock())
-    if window:
-        fast = window.reference.timestamp() - ctx.clock() < 180
-        job(ctx, "resumen", lambda: digest_job(ctx, fast=fast))
+    if not config.MANUAL_SESSION_REPORTS:
+        window = sessions.due_window(ctx.clock())
+        if window:
+            fast = window.reference.timestamp() - ctx.clock() < 180
+            job(ctx, "resumen", lambda: digest_job(ctx, fast=fast))
     job(ctx, "calendario", lambda: calendar_job(ctx))
     job(ctx, "documentos", lambda: documentary_job(ctx))
-    job(ctx, "noticias", lambda: news_job(ctx))
+    if not config.MANUAL_SESSION_REPORTS:
+        job(ctx, "noticias", lambda: news_job(ctx))
     job(ctx, "sentimiento", lambda: fear_greed_job(ctx))
     job(ctx, "posicionamiento", lambda: positioning_job(ctx))
     dxy_rsi_job(ctx)
-    job(ctx, "briefing", lambda: briefing_job(ctx))
     job(ctx, "aciertos", lambda: score_job(ctx))
-    job(ctx, "resumen", lambda: digest_job(ctx, fast=True))
-
-    if config.DIGEST_ONLY:
-        audit_digest_windows(ctx)
+    if config.MANUAL_SESSION_REPORTS:
+        job(ctx, "informe_manual", lambda: manual_report_job(ctx))
+    else:
+        job(ctx, "briefing", lambda: briefing_job(ctx))
+        job(ctx, "resumen", lambda: digest_job(ctx, fast=True))
+        if config.DIGEST_ONLY:
+            audit_digest_windows(ctx)
     ctx.alerts = ctx.alerts[:MAX_ALERTS]
     cut = ctx.now - 3 * 86400
     ctx.st["seen"] = {k: v for k, v in ctx.st["seen"].items() if v >= cut}
@@ -833,6 +859,7 @@ def main():
         "pushes": ctx.pushes, "digest_windows": ctx.st.get("digest_windows", {}),
         "market_closed": ctx.closed, "reopen_ts": ctx.reopen_ts, "muted": ctx.muted,
         "btc_push": bool(config.WEEKEND_BTC_PUSH), "digest_only": bool(config.DIGEST_ONLY),
+        "manual_session_reports": bool(config.MANUAL_SESSION_REPORTS),
     })
     log.info("ciclo OK · alertas=%d push=%d ia=%s", len(ctx.alerts), ctx.pushes, ctx.llm_state)
     return 0
