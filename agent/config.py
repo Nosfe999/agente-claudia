@@ -27,6 +27,7 @@ MISTRAL_MODEL = _s("MISTRAL_MODEL")
 NVIDIA_API_KEY = _s("NVIDIA_API_KEY")
 NVIDIA_MODEL = _s("NVIDIA_MODEL")
 LLM_ORDER = _s("LLM_ORDER", "gemini,groq,cerebras,mistral,nvidia,openrouter")  # orden de prueba
+LLM_DISABLED = _s("LLM_DISABLED", "mistral,nvidia")  # known payment/model failures; opt in only after validation
 LLM_TIMEOUT_S = _i("LLM_TIMEOUT_S", 30)       # por proveedor; así la cadena completa cabe en el ciclo
 COT_DATASET = _s("COT_DATASET", "6dca-aqww")  # CFTC Socrata: Legacy, solo futuros
 TWELVEDATA_KEY = _s("TWELVEDATA_KEY")      # opcional: respaldo de precios
