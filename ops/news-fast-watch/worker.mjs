@@ -1,3 +1,4 @@
+import {observeMacro} from "./macro.mjs";
 // Independent pilot: verified Fed rate changes and ECB rate changes in observation mode.
 const FEED = "https://www.federalreserve.gov/feeds/press_all.xml";
 const ECB_FEED = "https://www.ecb.europa.eu/rss/press.html";
@@ -125,8 +126,14 @@ export default {async scheduled(_event,env,ctx){
   ctx.waitUntil((async()=>{
     try { await deliveryTest(env); }
     catch(err){ console.error(JSON.stringify({event:"delivery_test_failed",error:String(err.message)})); }
-    const results=await Promise.allSettled([tick(env,fetch,Date.now(),console,"fed"),tick(env,fetch,Date.now(),console,"ecb")]);
-    results.forEach((r,i)=>{if(r.status==="rejected")console.error(JSON.stringify({event:"source_failed",source:i===0?"fed":"ecb",error:String(r.reason?.message||r.reason)}));});
+    const now=Date.now();
+    const macro=["cpi","nfp","bea"];
+    if(Math.floor(now/60000)%5===0)macro.push("ofac");
+    const names=["fed","ecb",...macro];
+    const tasks=[tick(env,fetch,now,console,"fed"),tick(env,fetch,now,console,"ecb"),
+      ...macro.map(source=>observeMacro(source,env,(url,max)=>read(url,fetch,max),now))];
+    const results=await Promise.allSettled(tasks);
+    results.forEach((r,i)=>{if(r.status==="rejected")console.error(JSON.stringify({event:"source_failed",source:names[i],error:String(r.reason?.message||r.reason)}));});
     if(results.some(r=>r.status==="rejected"))throw Error("One or more source checks failed");
   })());
 }};
