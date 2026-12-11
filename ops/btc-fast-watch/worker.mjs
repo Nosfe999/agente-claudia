@@ -195,7 +195,9 @@ export class BTCMonitor {
     if(req.method!=="POST"||new URL(req.url).pathname!=="/tick")return new Response("Not found",{status:404});
     return this.ctx.blockConcurrencyWhile(async()=>{
       try {
-        const result=await check(this.env,{store:this.ctx.storage});
+        const storage=this.ctx.storage;
+        const store={get:key=>storage.get(key),put:(key,value)=>storage.put(key,value)};
+        const result=await check(this.env,{store});
         return Response.json(result);
       } catch(error) {
         console.error("BTC monitor cycle failed",String(error.message));
