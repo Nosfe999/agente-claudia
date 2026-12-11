@@ -1,4 +1,4 @@
-// Independent pilot: only verified, fresh Federal Reserve rate changes.
+// Independent pilot: verified Fed rate changes and ECB rate changes in observation mode.
 const FEED = "https://www.federalreserve.gov/feeds/press_all.xml";
 const ECB_FEED = "https://www.ecb.europa.eu/rss/press.html";
 const MAX_AGE = 120 * 60 * 1000;
@@ -9,7 +9,9 @@ const IMPACT = {
 };
 // A future cutover is opt-in and keyed to publication time, not runner time.
 export function fedOwner(env, publishedMs) {
-  const cutoff = Date.parse(env.FED_CUTOVER_UTC || "");
+  const raw=env.FED_CUTOVER_UTC || "";
+  const cutoff= /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(raw) ? Date.parse(raw) : NaN;
+  if(Number.isFinite(cutoff) && new Date(cutoff).toISOString().replace(".000Z","Z")!==raw)return "github";
   return Number.isFinite(cutoff) && publishedMs >= cutoff ? "cloudflare" : "github";
 }
 function field(xml, tag) {
