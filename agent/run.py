@@ -96,6 +96,12 @@ class Ctx:
             pushed = notify.push(f"{EMOJI.get(direction, '⚪')} {asset} {direction} · {severity}/5"[:120], body or title,
                                  priority=severity, tags=[TAG.get(direction, "warning")], click=link)
             self.pushes += pushed
+            if not pushed and by != "documento oficial" and link:
+                # A rejected push must not disappear just because the headline is marked seen.
+                self.st.setdefault("pending_news_push", {})[link + "|" + asset] = {
+                    "asset": asset, "direction": direction, "severity": severity,
+                    "body": body or title, "link": link, "published_ts": ts,
+                }
             if by == "reglas-ia":
                 self.fallback_pushes += 1
         elif config.MANUAL_SESSION_REPORTS or config.DIGEST_ONLY or (kind == "noticia" and (not push_eligible or evidence)):
@@ -205,6 +211,30 @@ def verified_news_job(ctx, items):
                 ctx.alerts[0].update(ntfy_accepted_ts=accepted_at,
                                      publication_to_ntfy_s=accepted_at - event["published_ts"])
     return matched
+
+
+def retry_news_pushes(ctx):
+    pending = ctx.st.setdefault("pending_news_push", {})
+    if not config.NEWS_PUSH:
+        return
+    for key, item in list(pending.items()):
+        if not 0 <= ctx.clock() - item["published_ts"] <= config.NEWS_PUSH_MAX_AGE_MIN * 60:
+            pending.pop(key, None)
+            continue
+        if item["severity"] < config.NEWS_PUSH_MIN_SEV:
+            continue
+        direction = item["direction"]
+        head = f"{EMOJI.get(direction, '⚪')} {item['asset']} {direction} · {item['severity']}/5"
+        if notify.push(head[:120], item["body"], priority=item["severity"],
+                       tags=[TAG.get(direction, "warning")], click=item["link"]):
+            pending.pop(key, None)
+            ctx.pushes += 1
+            for alert in ctx.alerts:
+                if (alert.get("kind") == "noticia" and alert.get("asset") == item["asset"]
+                        and alert.get("link") == item["link"]):
+                    alert["pushed"] = 1
+                    alert["ntfy_accepted_ts"] = int(ctx.clock())
+                    break
 
 
 def news_job(ctx):
@@ -808,6 +838,7 @@ def main():
     ctx = Ctx()
     if config.MANUAL_SESSION_REPORTS:
         # Critical news is processed before slower market/context jobs.
+        job(ctx, "reintentos_noticias", lambda: retry_news_pushes(ctx))
         job(ctx, "noticias", lambda: news_job(ctx))
     else:
         window = sessions.due_window(ctx.clock())
