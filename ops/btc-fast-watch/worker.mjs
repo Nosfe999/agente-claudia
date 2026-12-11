@@ -122,7 +122,7 @@ function formatAlert(events, snapshot) {
   return lines.join("\n");
 }
 
-export async function check(env, {now = Date.now(), request = fetch} = {}) {
+export async function check(env, {now = Date.now(), request = fetch, store = env.MARKET_WATCH_STATE} = {}) {
   const venues = await getQuotes(request);
   if (Object.keys(venues).length < 2) {
     return {status: "insufficient_sources", sourceCount: Object.keys(venues).length};
@@ -130,10 +130,11 @@ export async function check(env, {now = Date.now(), request = fetch} = {}) {
   const snapshot = {ts: now, venues};
   let history = [];
   try {
-    history = JSON.parse(await env.MARKET_WATCH_STATE.get(STATE_KEY) || "[]");
+    history = JSON.parse(await store.get(STATE_KEY) || "[]");
     if (!Array.isArray(history)) history = [];
+    history = history.filter(item => item && Number.isFinite(item.ts) && item.ts <= now && now-item.ts <= HISTORY_MS && item.venues);
   } catch (error) {
-    console.warn("No se pudo leer el historial del monitor", error.message);
+    throw new Error("No se pudo leer el historial del monitor", {cause:error});
   }
 
   const events = analyze(snapshot, history, {
@@ -141,15 +142,15 @@ export async function check(env, {now = Date.now(), request = fetch} = {}) {
     divergencePct: Number(env.DIVERGENCE_THRESHOLD_PCT) || 1.5,
     now,
   });
-  const updatedHistory = [...history, snapshot].filter(item => now - item.ts <= HISTORY_MS);
-  await env.MARKET_WATCH_STATE.put(STATE_KEY, JSON.stringify(updatedHistory), {expirationTtl: 900});
+  const updatedHistory = [...history.filter(item=>item.ts!==now), snapshot].filter(item => now - item.ts <= HISTORY_MS);
+  await store.put(STATE_KEY, JSON.stringify(updatedHistory), {expirationTtl: 900});
   if (!events.length) return {status: "quiet", sourceCount: Object.keys(venues).length};
   if (env.ALERTS_ENABLED !== "true") return {status: "dry_run", events};
   if (!env.NTFY_TOPIC) throw new Error("Falta el secreto NTFY_TOPIC");
 
   const eligible = [];
   for (const event of events) {
-    const last = Number(await env.MARKET_WATCH_STATE.get(`alert:${event.key}`)) || 0;
+    const last = Number(await store.get(`alert:${event.key}`)) || 0;
     if (now / 1000 - last >= ALERT_COOLDOWN_SECONDS) eligible.push(event);
   }
   if (!eligible.length) return {status: "cooldown", events};
@@ -163,31 +164,58 @@ export async function check(env, {now = Date.now(), request = fetch} = {}) {
 
   const send = await request(`https://ntfy.sh/${encodeURIComponent(env.NTFY_TOPIC)}`, {
     method: "POST",
+    redirect: "manual",
     headers: {
       "Title": "BTC: movimiento extraordinario",
       "Priority": "urgent",
       "Tags": trendTag,
       "Content-Type": "text/plain; charset=utf-8",
+      ...(env.NTFY_TOKEN ? {Authorization: `Bearer ${env.NTFY_TOKEN}`} : {}),
     },
     body: formatAlert(eligible, snapshot),
     signal: AbortSignal.timeout(7000),
   });
   if (!send.ok) throw new Error(`ntfy HTTP ${send.status}`);
 
-  await Promise.all(eligible.map(event => env.MARKET_WATCH_STATE.put(
+  await Promise.all(eligible.map(event => store.put(
     `alert:${event.key}`, String(Math.floor(now / 1000)), {expirationTtl: ALERT_COOLDOWN_SECONDS},
   )));
 
   return {status: "sent", events: eligible};
 }
 
+// SQLite-backed Durable Object. The number of persistent keys is bounded:
+// one rolling history and at most three cooldowns. No Cloudflare Workers KV.
+export class BTCMonitor {
+  constructor(ctx, env) {
+    this.ctx=ctx;
+    this.env=env;
+  }
+  async fetch(req) {
+    if(req.method!=="POST"||new URL(req.url).pathname!=="/tick")return new Response("Not found",{status:404});
+    return this.ctx.blockConcurrencyWhile(async()=>{
+      try {
+        const result=await check(this.env,{store:this.ctx.storage});
+        return Response.json(result);
+      } catch(error) {
+        console.error("BTC monitor cycle failed",String(error.message));
+        return Response.json({status:"error"},{status:503});
+      }
+    });
+  }
+}
 export default {
   async scheduled(_controller, env) {
     try {
-      console.log(JSON.stringify(await check(env)));
+      if(!env.BTC_MONITOR)throw new Error("BTC_MONITOR binding missing");
+      const stub=env.BTC_MONITOR.get(env.BTC_MONITOR.idFromName("btcm-v1"));
+      const response=await stub.fetch("https://btcm.internal/tick",{method:"POST"});
+      const result=await response.json();
+      console.log(JSON.stringify({event:"btcm_tick",storage:"durable-object-sqlite",...result}));
+      if(!response.ok)throw new Error("BTC monitor HTTP "+response.status);
     } catch (error) {
       console.error("BTC fast-watch falló", error.message);
+      throw error;
     }
   },
 };
-
