@@ -55,3 +55,13 @@ def verify_rate_change(url, report):
         "title": "La Fed recorta la tasa" if decision == "lower" else "La Fed sube la tasa",
         "impact": CONDITIONAL_IMPACT[decision],
     }
+
+def fed_owner(published_ts, cutoff_utc=""):
+    """Partition events by publication timestamp, with GitHub as the safe default."""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", cutoff_utc or ""):
+        return "github"
+    try:
+        cutoff = datetime.fromisoformat(cutoff_utc.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return "github"
+    return "cloudflare" if published_ts >= cutoff else "github"
