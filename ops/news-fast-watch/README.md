@@ -1,7 +1,7 @@
-# Claudia News Fast Watch — piloto Fed
+# Claudia News Fast Watch — piloto Fed + BCE
 
 Worker independiente del scheduler y BTCm. Cron cada minuto, sin URL pública.
-Lee exclusivamente el RSS de la Fed, exige fecha reciente y URL oficial fechada,
+Lee RSS de la Fed y BCE, exige fecha reciente y URL oficial fechada,
 abre el documento y verifica una declaración inequívoca de subida o recorte de tasa.
 No detecta todavía guerras, resultados macro, decisiones de otros bancos centrales,
 earnings o movimientos de ballenas. No garantiza entrega instantánea.
@@ -29,3 +29,16 @@ exactamente una entrega si hay fallos tras aceptación de ntfy.
 Para pruebas reales, usar un tema ntfy de prueba separado. Guardar NTFY_TOPIC y,
 si corresponde, NTFY_TOKEN como secretos Wrangler, no en el repositorio.
 Confirmar entrega Android y revisar latencia desde publicación. No tocar el scheduler.
+
+## Coordinación de emisores (preparada, no activada)
+La variable FED_CUTOVER_UTC admite exclusivamente YYYY-MM-DDTHH:MM:SSZ.
+Sin ella, GitHub sigue siendo el emisor de decisiones verificadas de la Fed.
+Para una transición futura, ambos lados deben usar exactamente el mismo instante UTC
+y el Worker debe tener ALERTS_ENABLED=true antes del instante acordado. Las publicaciones
+anteriores corresponden a GitHub y las posteriores al Worker. No configurar este valor
+mientras el Worker está en observación ni mientras el agente anterior esté en producción.
+El despliegue automatizado actual fuerza ALERTS_ENABLED=false y no configura el corte.
+El BCE permanece en observación incluso si se habilita la Fed.
+No hay failover automático ni garantía de entrega exactamente una vez; se necesita
+validar disponibilidad, recepción y rollback coordinado antes de cambiar el propietario.
+Los errores de una fuente no cancelan la comprobación de la otra.
