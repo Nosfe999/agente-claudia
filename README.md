@@ -10,7 +10,13 @@ Agente que vigila **BTC, XAUUSD, EURUSD, NASDAQ y SP500** y te avisa en el celul
 | App instalable | GitHub Pages (PWA) |
 | Datos | Yahoo Finance, Kraken, Google News/RSS, Forex Factory, alternative.me, CFTC (COT), OKX/Deribit (funding, OI) |
 
-## Resúmenes de sesión (modo por defecto)
+## Informes manuales (modo por defecto)
+
+En la PWA, abre **Sesiones → Solicitar informe de sesión**, elige Asia, Londres o Nueva York y pulsa **Generar informe**. Se consulta el último análisis publicado por el agente, con antigüedad, fuentes, rangos y agenda. No inicia un nuevo ciclo de GitHub, no requiere clave y no envía push de resumen. El análisis es por reglas; el informe no registra operaciones nuevas en Aciertos. Los datos atrasados se marcan.
+
+Las noticias verificadas de alto impacto (severidad 4–5) siguen enviándose las 24 horas, incluidos fines de semana, con reintentos de envíos rechazados mientras sean recientes. La latencia depende del sondeo de las fuentes, GitHub Actions y ntfy: no se garantiza entrega instantánea. Se mantienen las alertas técnicas independientes existentes y el piloto BTC sin cambios.
+
+## Resúmenes automáticos (modo anterior, desactivado por defecto)
 
 Un resumen por sesión, de lunes a viernes en la fecha del mercado de referencia. Horarios objetivo:
 
@@ -36,7 +42,7 @@ La IA solo redacta con esos datos; no inventa niveles. La detección de patrones
 - Para volver al modo anterior (push por noticia/señal + briefing), crea la variable `DIGEST_ONLY` = `0`.
 - **Excepción:** noticia de alto impacto (severidad ≥ 4, cualquier activo) = push inmediato a cualquier hora, incluso con el mercado cerrado. Ajusta con las variables `NEWS_PUSH_MIN_SEV` (1-5) o apágalo con `NEWS_PUSH` = `0`.
 
-## Plan 1:2 y aciertos (backtest en vivo)
+## Plan 1:2 y aciertos (backtest en vivo del modo anterior)
 Cada sesgo alcista/bajista del resumen trae un **plan**: entrada (precio al enviar el aviso), **SL** detrás del nivel estructural más cercano contrario al sesgo (+0.25 ATR; debe quedar entre 1.5 y 8 ATR15, si no 4 ATR15) y **TP = entrada ± 2× el riesgo (1:2)**. Los neutrales no tienen plan. Las cifras las calcula el código; la IA solo las copia (si las omite, se añaden solas).
 
 Al terminar la killzone se verifica con velas de 15 min (`agent/scorecard.py`): **acierto** = toca el TP antes que el SL (+2R) · **fallo** = toca el SL antes (−1R), o ambos en la misma vela · **sin movimiento** = ninguno, cuenta su retorno al cierre en R. El siguiente resumen incluye el resultado de la última sesión y la línea `🎯 Aciertos: hoy · sem · mes · año`.
@@ -56,7 +62,7 @@ Push directo (aunque `DIGEST_ONLY=1`) cuando el RSI(14) del DXY (velas cerradas)
 Variables opcionales: `DXY_RSI_TF` (`5m` por defecto, `15m`, `1h`, `4h`, `1d`), `DXY_RSI_HI`, `DXY_RSI_LO`, `DXY_RSI_ALERT=0` para apagarla. En 5m el RSI llega a los extremos con más frecuencia que en marcos largos; GitHub puede retrasar el ciclo varios minutos.
 
 ## Cómo funciona
-1. El workflow `agente` corre cada 5 min: precios → calendario → noticias (cada ~9 min) → resumen de killzone (o, con `DIGEST_ONLY=0`, briefing lun-vie 07:30 hora local).
+1. El workflow `agente` corre nominalmente cada 5 min. En modo manual prioriza noticias (sondeo cada ~9 min) y después actualiza el contexto de mercado y el análisis de consulta.
 2. Las noticias nuevas las clasifica la IA (activo, dirección, severidad 1-5, confianza). Ej.: "Riot vende 8,962 BTC" → 🔴 BTC bajista 4/5.
 3. Si una IA falla o se le acaba la cuota (429, timeout, 5xx), pasa sola a la siguiente y la deja descansar unos minutos. Solo si **todas** fallan usa reglas de palabras clave (marcadas "sin IA", máx. 3 push por ciclo). El briefing no cuenta como fallo si no hay IA: se reintenta en el próximo ciclo.
 3b. **Fin de semana:** desde el cierre del viernes (17:00 Nueva York) hasta la apertura de Asia del domingo (18:00 Nueva York) no se envían notificaciones de oro, EUR/USD, Nasdaq ni S&P 500; las alertas se guardan igual en la app, que muestra un aviso 🌙 con la hora de reapertura. BTC opera 24/7 y sigue avisando; para pausarlo también crea la variable `WEEKEND_BTC_PUSH` = `0`.

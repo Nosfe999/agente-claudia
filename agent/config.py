@@ -27,6 +27,7 @@ MISTRAL_MODEL = _s("MISTRAL_MODEL")
 NVIDIA_API_KEY = _s("NVIDIA_API_KEY")
 NVIDIA_MODEL = _s("NVIDIA_MODEL")
 LLM_ORDER = _s("LLM_ORDER", "gemini,groq,cerebras,mistral,nvidia,openrouter")  # orden de prueba
+LLM_DISABLED = _s("LLM_DISABLED", "mistral,nvidia")  # known payment/model failures; opt in only after validation
 LLM_TIMEOUT_S = _i("LLM_TIMEOUT_S", 30)       # por proveedor; así la cadena completa cabe en el ciclo
 COT_DATASET = _s("COT_DATASET", "6dca-aqww")  # CFTC Socrata: Legacy, solo futuros
 TWELVEDATA_KEY = _s("TWELVEDATA_KEY")      # opcional: respaldo de precios
@@ -52,8 +53,12 @@ MAX_FALLBACK_PUSH = 3                            # tope de push por ciclo sin IA
 # Modo resumen: 1 = sin push sueltos; solo 3 resúmenes al día, antes de las aperturas de referencia.
 # 0 = comportamiento anterior (push por noticia/señal/calendario + briefing de la mañana).
 DIGEST_ONLY = _i("DIGEST_ONLY", 1)
+# Default: session reports requested in the PWA, no automatic briefings.
+MANUAL_SESSION_REPORTS = _i("MANUAL_SESSION_REPORTS", 1)
 # Excepción al modo resumen: noticia de alto impacto en cualquier activo => push inmediato (0 = apagado).
 NEWS_PUSH = _i("NEWS_PUSH", 1)
+# Empty until both emitters have been coordinated and the cutover is explicitly approved.
+FED_CUTOVER_UTC = _s("FED_CUTOVER_UTC")
 NEWS_PUSH_MIN_SEV = _i("NEWS_PUSH_MIN_SEV", 4)  # severidad mínima (1-5) para ese push inmediato
 NEWS_PUSH_MAX_AGE_MIN = _i("NEWS_PUSH_MAX_AGE_MIN", 120)  # el push inmediato solo si el hecho ocurrió hace <= N min
 DIGEST_NEWS_H = _i("DIGEST_NEWS_H", 10)              # horas de noticias que entran al resumen

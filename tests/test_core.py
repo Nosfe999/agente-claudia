@@ -169,6 +169,7 @@ def test_llm_order_and_compat_parsing(monkeypatch):
 
 def test_cycle_end_to_end_with_fakes(monkeypatch):
     """Ciclo completo sin red: noticia -> clasificación IA caída -> respaldo; señal de precio; archivos JSON."""
+    monkeypatch.setattr(config, "MANUAL_SESSION_REPORTS", 0)
     monkeypatch.setattr(config, "DIGEST_ONLY", 0)
     pushed = []
     monkeypatch.setattr(runmod.notify, "push", lambda *a, **k: pushed.append(a[0]) or True)
@@ -220,6 +221,7 @@ def test_all_prices_failing_counts_as_failure(monkeypatch):
 
 
 def test_weekend_window_and_mute(monkeypatch):
+    monkeypatch.setattr(config, "MANUAL_SESSION_REPORTS", 0)
     monkeypatch.setattr(config, "DIGEST_ONLY", 0)
     from datetime import datetime
     from zoneinfo import ZoneInfo

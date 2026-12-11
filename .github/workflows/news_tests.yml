@@ -1,7 +1,9 @@
 name: News filter tests
 on:
   push:
-    branches: [audit/news-sources]
+    branches: [audit/news-sources, feature/manual-session-reports]
+  pull_request:
+    branches: [main]
 permissions:
   contents: read
 jobs:
@@ -17,3 +19,4 @@ jobs:
       - run: python -m compileall -q agent
       - run: python -m pytest -q tests
       - run: node --test tests/test_lib.js
+      - run: node --test ops/news-fast-watch/worker.test.mjs

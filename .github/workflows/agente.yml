@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [.github/workflows/agente.yml, agent/sessions.py]
+    paths: [.github/workflows/agente.yml, agent/**]
 
 permissions:
   contents: write
@@ -35,6 +35,8 @@ jobs:
       NVIDIA_MODEL: ${{ vars.NVIDIA_MODEL }}
       WEEKEND_BTC_PUSH: ${{ vars.WEEKEND_BTC_PUSH }}
       DIGEST_ONLY: ${{ vars.DIGEST_ONLY }}
+      MANUAL_SESSION_REPORTS: ${{ vars.MANUAL_SESSION_REPORTS }}
+      FED_CUTOVER_UTC: ${{ vars.FED_CUTOVER_UTC }}
       NEWS_PUSH: ${{ vars.NEWS_PUSH }}
       NEWS_PUSH_MIN_SEV: ${{ vars.NEWS_PUSH_MIN_SEV }}
       DXY_RSI_ALERT: ${{ vars.DXY_RSI_ALERT }}
@@ -43,6 +45,7 @@ jobs:
       DXY_RSI_LO: ${{ vars.DXY_RSI_LO }}
       LLM_ORDER: ${{ vars.LLM_ORDER }}
       LLM_TIMEOUT_S: ${{ vars.LLM_TIMEOUT_S }}
+      LLM_DISABLED: ${{ vars.LLM_DISABLED }}
       NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
       NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
       TWELVEDATA_KEY: ${{ secrets.TWELVEDATA_KEY }}

@@ -85,20 +85,28 @@ class Ctx:
         return any(a != "BTC" or not config.WEEKEND_BTC_PUSH for a in asset.split(","))
 
     def emit(self, asset, kind, direction, severity, title, body="", link="", source="", by="reglas",
-             ts=None, dated=True, fresh=True, push_eligible=True, evidence=None):
+             ts=None, dated=True, fresh=True, push_eligible=True, evidence=None, delivery_owner="github"):
         pushed = False
         # push inmediato solo si el hecho es reciente (<= NEWS_PUSH_MAX_AGE_MIN, fecha real del feed y la IA no lo ve como viejo)
         recent = (kind != "noticia" or (dated and fresh and ts is not None
                   and 0 <= self.now - ts <= config.NEWS_PUSH_MAX_AGE_MIN * 60))
         news_push = (kind == "noticia" and push_eligible and recent and config.NEWS_PUSH and severity >= config.NEWS_PUSH_MIN_SEV
                      and not (by == "reglas-ia" and self.fallback_pushes >= config.MAX_FALLBACK_PUSH))
-        if news_push:  # excepción: noticia de alto impacto => push inmediato, a cualquier hora (incluso con el mercado cerrado)
+        if delivery_owner != "github":
+            pass  # verified context remains visible; another owner handles delivery
+        elif news_push:  # excepción: noticia de alto impacto => push inmediato, a cualquier hora (incluso con el mercado cerrado)
             pushed = notify.push(f"{EMOJI.get(direction, '⚪')} {asset} {direction} · {severity}/5"[:120], body or title,
                                  priority=severity, tags=[TAG.get(direction, "warning")], click=link)
             self.pushes += pushed
+            if not pushed and by != "documento oficial" and link:
+                # A rejected push must not disappear just because the headline is marked seen.
+                self.st.setdefault("pending_news_push", {})[link + "|" + asset] = {
+                    "asset": asset, "direction": direction, "severity": severity,
+                    "body": body or title, "link": link, "published_ts": ts,
+                }
             if by == "reglas-ia":
                 self.fallback_pushes += 1
-        elif config.DIGEST_ONLY or (kind == "noticia" and (not push_eligible or evidence)):
+        elif config.MANUAL_SESSION_REPORTS or config.DIGEST_ONLY or (kind == "noticia" and (not push_eligible or evidence)):
             pass  # modo resumen: la alerta solo se guarda; el aviso va en el resumen de la killzone
         elif severity >= config.MIN_SEVERITY and self._muted(asset):
             self.muted += 1
@@ -154,6 +162,9 @@ def price_job(ctx):
                     ctx.emit(asset, sig["kind"], sig["direction"], sig["severity"], sig["title"], sig["body"])
         except Exception as e:
             status[asset] = {"ok": False, "error": str(e)[:160]}
+            if asset in snaps:
+                snaps[asset]["stale"] = True
+                snaps[asset]["age_min"] = round(max(0, ctx.now - snaps[asset].get("ts", 0)) / 60, 1)
             log.warning("precio %s: %s", asset, e)
     ctx.market["snapshots"] = snaps
     ctx.market["price_status"] = status
@@ -190,14 +201,15 @@ def verified_news_job(ctx, items):
                 continue
             body = (f"{event['title']} · Fed · {published:%d/%m %H:%M %Z}\n"
                     f"Impacto posible: {event['impact']}")
-            evidence = {"document_sha256": event["sha256"], "verified_ts": int(detected)}
+            owner = verified_news.fed_owner(event["published_ts"], config.FED_CUTOVER_UTC)
+            evidence = {"document_sha256": event["sha256"], "verified_ts": int(detected), "delivery_owner": owner}
             ctx.alerts = [a for a in ctx.alerts if not (
                 a.get("kind") == "noticia" and a.get("link") == url and a.get("document_sha256")
             )]
             pushed = ctx.emit(
                 ",".join(config.ASSETS), "noticia", "neutral", 5, event["title"], body,
                 url, "Federal Reserve", by="documento oficial", ts=event["published_ts"],
-                evidence=evidence,
+                evidence=evidence, delivery_owner=owner,
             )
             if pushed:
                 accepted_at = int(ctx.clock())
@@ -205,6 +217,30 @@ def verified_news_job(ctx, items):
                 ctx.alerts[0].update(ntfy_accepted_ts=accepted_at,
                                      publication_to_ntfy_s=accepted_at - event["published_ts"])
     return matched
+
+
+def retry_news_pushes(ctx):
+    pending = ctx.st.setdefault("pending_news_push", {})
+    if not config.NEWS_PUSH:
+        return
+    for key, item in list(pending.items()):
+        if not 0 <= ctx.clock() - item["published_ts"] <= config.NEWS_PUSH_MAX_AGE_MIN * 60:
+            pending.pop(key, None)
+            continue
+        if item["severity"] < config.NEWS_PUSH_MIN_SEV:
+            continue
+        direction = item["direction"]
+        head = f"{EMOJI.get(direction, '⚪')} {item['asset']} {direction} · {item['severity']}/5"
+        if notify.push(head[:120], item["body"], priority=item["severity"],
+                       tags=[TAG.get(direction, "warning")], click=item["link"]):
+            pending.pop(key, None)
+            ctx.pushes += 1
+            for alert in ctx.alerts:
+                if (alert.get("kind") == "noticia" and alert.get("asset") == item["asset"]
+                        and alert.get("link") == item["link"]):
+                    alert["pushed"] = 1
+                    alert["ntfy_accepted_ts"] = int(ctx.clock())
+                    break
 
 
 def news_job(ctx):
@@ -461,7 +497,7 @@ def digest_news(ctx):
         pending.append({
             "asset": ",".join(detection["assets"]), "title": item["title"],
             "direction": "neutral", "severity": None, "evidence_verified": False,
-            "body": f"En revisión · {item['source']}",
+            "body": f"En revisión · {item['source']}", "link": item.get("link", ""), "source": item.get("source", ""),
         })
     return pending[:3] + news[:12 - len(pending[:3])]
 
@@ -738,6 +774,26 @@ def digest_job(ctx, fast=False):
         log.exception("registro de aciertos")
 
 
+def manual_report_job(ctx):
+    """Publish a read-only snapshot for the PWA; never push or create scorecard trades."""
+    last = ctx.st["last"].get("manual_structure", 0)
+    if not ctx.market.get("structure") or ctx.now - last >= 1800:
+        structure_job(ctx)
+        ctx.st["last"]["manual_structure"] = ctx.now
+    news = digest_news(ctx)
+    ctx.market["manual_report"] = {
+        "generated_ts": int(ctx.clock()),
+        "text": fallback_digest(ctx),
+        "news": [{"asset": a["asset"], "title": a["title"],
+                  "link": a.get("link", ""), "source": a.get("source", ""),
+                  "verified": a.get("evidence_verified") is True}
+                 for a in news],
+        "structure_ts": int(ctx.st["last"].get("manual_structure", 0)),
+        "news_checked_ts": int(ctx.st["last"].get("noticias_fetch", 0)),
+        "source_status": ctx.market.get("news_sources", {}),
+    }
+
+
 def audit_digest_windows(ctx):
     """Report recent missed deadlines even when no runner started during the window."""
     history = ctx.st.setdefault("digest_windows", {})
@@ -788,26 +844,35 @@ def briefing_job(ctx):
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     ctx = Ctx()
-    window = sessions.due_window(ctx.clock())
-    if window and window.reference.timestamp() - ctx.clock() < 180:
-        job(ctx, "resumen", lambda: digest_job(ctx, fast=True))
+    if config.MANUAL_SESSION_REPORTS:
+        # Critical news is processed before slower market/context jobs.
+        job(ctx, "reintentos_noticias", lambda: retry_news_pushes(ctx))
+        job(ctx, "noticias", lambda: news_job(ctx))
+    else:
+        window = sessions.due_window(ctx.clock())
+        if window and window.reference.timestamp() - ctx.clock() < 180:
+            job(ctx, "resumen", lambda: digest_job(ctx, fast=True))
     job(ctx, "precios", lambda: price_job(ctx))
-    window = sessions.due_window(ctx.clock())
-    if window:
-        fast = window.reference.timestamp() - ctx.clock() < 180
-        job(ctx, "resumen", lambda: digest_job(ctx, fast=fast))
+    if not config.MANUAL_SESSION_REPORTS:
+        window = sessions.due_window(ctx.clock())
+        if window:
+            fast = window.reference.timestamp() - ctx.clock() < 180
+            job(ctx, "resumen", lambda: digest_job(ctx, fast=fast))
     job(ctx, "calendario", lambda: calendar_job(ctx))
     job(ctx, "documentos", lambda: documentary_job(ctx))
-    job(ctx, "noticias", lambda: news_job(ctx))
+    if not config.MANUAL_SESSION_REPORTS:
+        job(ctx, "noticias", lambda: news_job(ctx))
     job(ctx, "sentimiento", lambda: fear_greed_job(ctx))
     job(ctx, "posicionamiento", lambda: positioning_job(ctx))
     dxy_rsi_job(ctx)
-    job(ctx, "briefing", lambda: briefing_job(ctx))
     job(ctx, "aciertos", lambda: score_job(ctx))
-    job(ctx, "resumen", lambda: digest_job(ctx, fast=True))
-
-    if config.DIGEST_ONLY:
-        audit_digest_windows(ctx)
+    if config.MANUAL_SESSION_REPORTS:
+        job(ctx, "informe_manual", lambda: manual_report_job(ctx))
+    else:
+        job(ctx, "briefing", lambda: briefing_job(ctx))
+        job(ctx, "resumen", lambda: digest_job(ctx, fast=True))
+        if config.DIGEST_ONLY:
+            audit_digest_windows(ctx)
     ctx.alerts = ctx.alerts[:MAX_ALERTS]
     cut = ctx.now - 3 * 86400
     ctx.st["seen"] = {k: v for k, v in ctx.st["seen"].items() if v >= cut}
@@ -833,6 +898,7 @@ def main():
         "pushes": ctx.pushes, "digest_windows": ctx.st.get("digest_windows", {}),
         "market_closed": ctx.closed, "reopen_ts": ctx.reopen_ts, "muted": ctx.muted,
         "btc_push": bool(config.WEEKEND_BTC_PUSH), "digest_only": bool(config.DIGEST_ONLY),
+        "manual_session_reports": bool(config.MANUAL_SESSION_REPORTS),
     })
     log.info("ciclo OK · alertas=%d push=%d ia=%s", len(ctx.alerts), ctx.pushes, ctx.llm_state)
     return 0

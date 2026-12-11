@@ -81,9 +81,11 @@ def _check(r):
     c = r.status_code
     if c < 400:
         return
+    if c == 402:
+        raise LLMUnavailable("HTTP 402 (pago requerido; no se reintenta hoy)", 1440)
     if c in (401, 403):
         raise LLMUnavailable(f"HTTP {c} (clave inválida o sin permiso)", 360)
-    if c == 404:
+    if c in (404, 410):
         raise FileNotFoundError(f"{r.url} {r.text[:120]}")
     if c == 429:
         raise LLMUnavailable(f"HTTP 429 (cuota o límite): {r.text[:100]}", config.LLM_BACKOFF_MIN)
@@ -113,8 +115,12 @@ def order():
     return out + [p for p in PROVIDERS if p not in out]
 
 
+def enabled(name):
+    return name not in {p.strip().lower() for p in config.LLM_DISABLED.split(",")}
+
+
 def configured():
-    return any(_key(p) for p in PROVIDERS)
+    return any(_key(p) and enabled(p) for p in PROVIDERS)
 
 
 # ---------------- Gemini ----------------
@@ -276,14 +282,19 @@ def _call_compat(name, state, system, user, json_mode, max_tokens):
     # json_mode se ignora: el prompt ya pide JSON y parse_classification extrae el array aunque venga con texto.
     models = state.setdefault("models", {})
     fixed = COMPAT[name]["model"]()
-    if fixed:
+    # OpenRouter must never call an unverified paid model, even if configured.
+    if fixed and (name != "openrouter" or fixed.endswith(":free")):
         try:
-            return _chat(name, fixed, system, user, max_tokens)
-        except FileNotFoundError:
-            raise LLMUnavailable(f"modelo '{fixed}' no existe", 360)
-        except ValueError as e:
-            raise LLMUnavailable(f"modelo '{fixed}': {str(e)[:80]}", 30)
-    cands = [models[name]] if models.get(name) else []
+            result = _chat(name, fixed, system, user, max_tokens)
+            models[name] = fixed
+            return result
+        except (FileNotFoundError, ValueError):
+            log.warning("Modelo fijo de %s no disponible; redescubriendo", name)
+            models.pop(name, None)
+    cached = models.get(name)
+    if name == "openrouter" and cached and not cached.endswith(":free"):
+        cached = None
+    cands = [cached] if cached else []
     for attempt in range(2):
         if not cands:
             cands = _discover_compat(name)
@@ -320,7 +331,7 @@ def call(state, system, user, json_mode=False, max_tokens=4000):
     now = time.time()
     backoff = state.setdefault("llm_backoff", {})
     errs = state.setdefault("llm_err", {})
-    active = [p for p in order() if _key(p)]
+    active = [p for p in order() if _key(p) and enabled(p)]
     if not active:
         raise LLMUnavailable("sin claves de IA (GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, CEREBRAS_API_KEY)")
     skipped = []
@@ -354,7 +365,7 @@ def status(state):
     out = []
     for name in order():
         wait = state.get("llm_backoff", {}).get(name, 0) - now
-        out.append({"name": name, "configured": bool(_key(name)),
+        out.append({"name": name, "configured": bool(_key(name)), "enabled": enabled(name),
                     "waiting_min": max(0, int(wait / 60)) if _key(name) else 0,
                     "error": state.get("llm_err", {}).get(name, "") if _key(name) else "",
                     "model": (config.GEMINI_MODEL or state.get("model", "")) if name == "gemini"
@@ -365,6 +376,8 @@ def status(state):
 def probe(name):
     """Prueba directa de un proveedor (ignora el descanso). Para el workflow de diagnóstico."""
     st = {}
+    if not enabled(name):
+        return "Proveedor deshabilitado por política de coste/estabilidad"
     text = _FN[name](st, "Responde solo con la palabra: ok", "ping", False, 300)
     model = (config.GEMINI_MODEL or st.get("model")) if name == "gemini" \
         else (COMPAT[name]["model"]() or st.get("models", {}).get(name))
