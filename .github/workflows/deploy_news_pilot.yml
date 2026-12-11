@@ -6,6 +6,11 @@ on:
       - '.github/workflows/deploy_news_pilot.yml'
       - 'ops/news-fast-watch/**'
   workflow_dispatch:
+    inputs:
+      delivery_test:
+        description: 'Send one explicitly labelled Android delivery test'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -76,6 +81,33 @@ jobs:
           with open("wrangler.jsonc", "w", encoding="utf-8") as f:
               json.dump(config, f, indent=2)
           print("Dedicated pilot KV configured; alert delivery disabled.")
+          PY
+      - name: Configure delivery test secrets
+        if: github.event_name == 'workflow_dispatch' && inputs.delivery_test == true
+        working-directory: ops/news-fast-watch
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+        run: |
+          if [ -z "$NTFY_TOPIC" ]; then
+            echo "::error::NTFY_TOPIC is missing; configure it in repository Actions secrets."
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, os
+          with open("test-secrets.json", "w") as f:
+              json.dump({"NTFY_TOPIC": os.environ["NTFY_TOPIC"], "NTFY_TOKEN": os.environ.get("NTFY_TOKEN", "")}, f)
+          PY
+          trap 'rm -f test-secrets.json' EXIT
+          npx --yes wrangler@4 secret bulk test-secrets.json --config wrangler.jsonc
+          python3 - <<'PY'
+          import json,time,os
+          with open("wrangler.jsonc") as f:
+              config=json.load(f)
+          config["vars"]["DELIVERY_TEST_ID"]="test-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]
+          config["vars"]["DELIVERY_TEST_EXPIRES_MS"]=str(int(time.time()*1000)+10*60*1000)
+          with open("wrangler.jsonc","w") as f:
+              json.dump(config,f,indent=2)
           PY
       - name: Deploy observation-only Worker
         working-directory: ops/news-fast-watch
