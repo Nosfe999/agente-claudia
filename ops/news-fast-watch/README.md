@@ -1,9 +1,9 @@
-# Claudia News Fast Watch — piloto Fed + BCE
+# Claudia News Fast Watch — piloto macro y sanciones
 
 Worker independiente del scheduler y BTCm. Cron cada minuto, sin URL pública.
 Lee RSS de la Fed y BCE, exige fecha reciente y URL oficial fechada,
 abre el documento y verifica una declaración inequívoca de subida o recorte de tasa.
-No detecta todavía guerras, resultados macro, decisiones de otros bancos centrales,
+No detecta todavía guerras, sorpresas macro verificadas, decisiones de otros bancos centrales,
 earnings o movimientos de ballenas. No garantiza entrega instantánea.
 El impacto es condicional, no una predicción ni una orden de trading.
 
@@ -42,3 +42,17 @@ El BCE permanece en observación incluso si se habilita la Fed.
 No hay failover automático ni garantía de entrega exactamente una vez; se necesita
 validar disponibilidad, recepción y rollback coordinado antes de cambiar el propietario.
 Los errores de una fuente no cancelan la comprobación de la otra.
+
+## Fuentes macroeconómicas y sanciones (observación)
+- BLS CPI: https://www.bls.gov/feed/cpi.rss
+- BLS empleo: https://www.bls.gov/feed/empsit.rss
+- BEA PIB/PCE: https://apps.bea.gov/rss/rss.xml
+- OFAC: https://ofac.treasury.gov/recent-actions (cada cinco minutos; contexto sin hora).
+Los RSS macro se consultan cada minuto junto con Fed y BCE. Los candidatos exigen URL
+oficial y fecha/hora explícita reciente; no se extrae todavía el dato económico real ni
+se compara con el consenso. OFAC retiró su RSS el 31/01/2025; el listado HTML no permite
+establecer una hora de publicación fiable. Ninguno de estos observadores emite push.
+En Observability revisar macro_tick, macro_candidate_observed, official_context_tick,
+source_failed y los news_tick por fuente. No interpretar cero candidatos como prueba
+de cobertura de un evento real. BLS/BEA pueden responder con bloqueos, formatos
+distintos o límites; validar desde Cloudflare. Medir CPU y subrequests del plan gratuito.
